@@ -31,7 +31,7 @@ final class Transmissao {
     @ObservationIgnored private var ws: NWListener?
     @ObservationIgnored private var clientes: [ObjectIdentifier: Cliente] = [:]
     @ObservationIgnored private var janela: UIWindow?
-    @ObservationIgnored private var relogio: Relogio?
+    @ObservationIgnored private var relogio: BatidaQuadros?
     @ObservationIgnored private var codificador: Codificador?
     @ObservationIgnored private var pool: CVPixelBufferPool?
     @ObservationIgnored private var contador = 0
@@ -247,7 +247,7 @@ final class Transmissao {
         codificador = Codificador(largura: Self.largura, altura: Self.altura) { tipo, tempo, dados in
             Task { @MainActor in Transmissao.shared.saida(tipo, tempo, dados) }
         }
-        let r = Relogio { Transmissao.shared.quadro() }
+        let r = BatidaQuadros { Transmissao.shared.quadro() }
         r.comeca()
         relogio = r
     }
@@ -413,14 +413,14 @@ final class Cliente {
 }
 
 /// Bate 30 vezes por segundo.
-final class Relogio: NSObject {
+final class BatidaQuadros: NSObject {
     private var link: CADisplayLink?
     private let acao: @MainActor () -> Void
 
     init(_ acao: @escaping @MainActor () -> Void) { self.acao = acao }
 
     func comeca() {
-        let l = CADisplayLink(target: self, selector: #selector(Relogio.bate))
+        let l = CADisplayLink(target: self, selector: #selector(BatidaQuadros.bate))
         l.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 30, preferred: 30)
         l.add(to: .main, forMode: .common)
         link = l
