@@ -100,7 +100,7 @@ final class TestesTela: XCTestCase {
         let titulo = elemento(app, "titulo-ajustes")
         if titulo.waitForExistence(timeout: 4) {
             let alvo = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.62))
-            titulo.press(forDuration: 0.15, thenDragTo: alvo)
+            titulo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.15, thenDragTo: alvo)
             sleep(1)
             foto("13-janela-arrastada")
         }
