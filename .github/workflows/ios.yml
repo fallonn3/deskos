@@ -1,0 +1,59 @@
+name: App de iPhone
+on:
+  push:
+    branches: [main]
+    paths: [App/**, TestesTela/**, project.yml, .github/workflows/ios.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ios
+  cancel-in-progress: true
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Montar o projeto
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Compilar para iPhone, sem assinatura
+        run: |
+          set -o pipefail
+          xcodebuild -project DeskOS.xcodeproj -scheme DeskOS -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build | tee build.log | grep -E 'error|warning: |BUILD' || { tail -60 build.log; exit 1; }
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/DeskOS.app Payload/
+          zip -qry DeskOS.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DeskOS
+          path: DeskOS.ipa
+          compression-level: 0
+      - name: Preparar simulador
+        run: |
+          set -o pipefail
+          ID=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
+          echo "ID=$ID" >> $GITHUB_ENV
+          xcrun simctl boot $ID || true
+          xcodebuild -project DeskOS.xcodeproj -scheme DeskOS -destination "id=$ID" \
+            -derivedDataPath build-testes CODE_SIGN_IDENTITY=- build-for-testing > build-testes.log || { grep error build-testes.log; tail -40 build-testes.log; exit 1; }
+          xcrun simctl bootstatus $ID -b
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+      - name: Testar no simulador
+        run: |
+          xcodebuild -project DeskOS.xcodeproj -scheme DeskOS -destination "id=$ID" \
+            -derivedDataPath build-testes -parallel-testing-enabled NO test-without-building > test.log || FAIL=1
+          grep -E 'error:|Test Case|TELA|TEST ' test.log || true
+          for f in ~/Library/Logs/DiagnosticReports/DeskOS*.ips; do
+            [ -f "$f" ] && echo "TELA QUEBROU $f" && grep -E '"symbol"|"type"|termination|asi|fatal' "$f" | head -40 | sed 's/^/TELA /'
+          done || true
+          test -z "$FAIL" || { tail -40 test.log; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fotos
+          path: /tmp/deskos-fotos

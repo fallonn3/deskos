@@ -1,0 +1,111 @@
+import SwiftUI
+import UIKit
+
+/// Ponto de entrada. O app tem duas cenas: a do iPhone (área de trabalho ou controle)
+/// e a do monitor externo, que só existe quando há um monitor, TV ou AirPlay ligado.
+@main
+final class Aplicativo: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        Mesa.shared.prepara()
+        return true
+    }
+
+    func application(_ application: UIApplication, configurationForConnecting sessao: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let externa = sessao.role == .windowExternalDisplayNonInteractive
+        let config = UISceneConfiguration(name: externa ? "Externa" : "Principal", sessionRole: sessao.role)
+        config.delegateClass = externa ? CenaExterna.self : CenaPrincipal.self
+        return config
+    }
+
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        .allButUpsideDown
+    }
+}
+
+/// A tela do próprio iPhone.
+final class CenaPrincipal: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
+        guard let cena = scene as? UIWindowScene else { return }
+        let janela = UIWindow(windowScene: cena)
+        janela.rootViewController = Hospedeiro(rootView: AnyView(RaizTelefone()))
+        janela.makeKeyAndVisible()
+        window = janela
+        Mesa.shared.cenaTelefone = cena
+        Mesa.shared.atualizaOrientacao()
+    }
+}
+
+/// O monitor externo: mostra só a área de trabalho, sem toque. Quem comanda é o iPhone.
+final class CenaExterna: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
+        guard let cena = scene as? UIWindowScene else { return }
+        let janela = UIWindow(windowScene: cena)
+        janela.rootViewController = UIHostingController(rootView: RaizExterna())
+        janela.isHidden = false
+        window = janela
+        Mesa.shared.conecta(cena.screen)
+    }
+
+    func sceneDidDisconnect(_ scene: UIScene) {
+        window = nil
+        Mesa.shared.desconecta()
+    }
+}
+
+/// Controlador da tela do iPhone: esconde a barra de status na área de trabalho,
+/// segura a orientação e recebe os toques da área de trabalho.
+final class Hospedeiro: UIHostingController<AnyView> {
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.addGestureRecognizer(ReconhecedorMesa.novo())
+        Mesa.shared.hospedeiro = self
+    }
+
+    override var prefersStatusBarHidden: Bool { Mesa.shared.modo == .toque && Mesa.shared.viuBoasVindas }
+    override var prefersHomeIndicatorAutoHidden: Bool { Mesa.shared.modo == .toque && Mesa.shared.viuBoasVindas }
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { Mesa.shared.modo == .toque ? .all : [] }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { Mesa.shared.orientacoes }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        let i = view.safeAreaInsets
+        Mesa.shared.recuoEsquerdo = i.left
+        Mesa.shared.recuoDireito = i.right
+    }
+}
+
+struct RaizTelefone: View {
+    let mesa = Mesa.shared
+    @Environment(\.colorScheme) var esquema
+
+    var body: some View {
+        ZStack {
+            if !mesa.viuBoasVindas {
+                BoasVindas()
+                    .transition(.opacity)
+            } else if mesa.modo == .cursor {
+                Controle()
+                    .transition(.opacity)
+            } else {
+                AreaDeTrabalho()
+                    .transition(.opacity)
+            }
+            CampoCaptura()
+                .frame(width: 1, height: 1)
+                .opacity(0.02)
+                .allowsHitTesting(false)
+        }
+        .onAppear { mesa.esquemaSistema = esquema }
+        .onChange(of: esquema) { _, novo in mesa.esquemaSistema = novo }
+    }
+}
+
+struct RaizExterna: View {
+    var body: some View {
+        AreaDeTrabalho()
+    }
+}
