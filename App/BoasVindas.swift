@@ -24,7 +24,7 @@ struct BoasVindas: View {
                         Recurso(simbolo: "display", cor: Color(hex: 0x3E7BFA), titulo: "Seu iPhone vira um computador",
                                 texto: "Ligue num monitor, TV ou projetor e tenha janelas, Dock e um navegador de verdade.")
                         Recurso(simbolo: "cable.connector.horizontal", cor: Color(hex: 0x7A4DF0), titulo: "Com cabo ou sem fio",
-                                texto: "Cabo USB‑C ou adaptador HDMI. Também funciona por AirPlay, em Espelhar Tela.")
+                                texto: "Adaptador HDMI (na maioria dos iPhones) ou AirPlay, em Espelhar Tela. Ou pelo navegador, sem fio.")
                         Recurso(simbolo: "hand.point.up.left.fill", cor: Color(hex: 0xF0832B), titulo: "Trackpad e teclado na mão",
                                 texto: "No monitor, o iPhone vira trackpad e teclado. Mouse e teclado Bluetooth também funcionam.")
                         Recurso(simbolo: "iphone.landscape", cor: Color(hex: 0x2BB673), titulo: "Sem monitor? Sem problema",

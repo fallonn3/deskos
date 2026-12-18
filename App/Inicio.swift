@@ -171,6 +171,7 @@ private struct CartaoMonitor: View {
 
     var body: some View {
         let ligado = mesa.telaExterna != nil
+        let soSom = !ligado && DiagnosticoTelas.shared.somAirPlay
         VStack(spacing: 0) {
             HStack(alignment: .top, spacing: 14) {
                 Image(systemName: "display")
@@ -178,7 +179,7 @@ private struct CartaoMonitor: View {
                     .foregroundStyle(Color(hex: 0x5B8CFF))
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Monitor").font(.system(size: 20, weight: .semibold))
-                    Estado(ligado: ligado, texto: mesa.telaExterna ?? "Não conectado")
+                    Estado(ligado: ligado, texto: mesa.telaExterna ?? (soSom ? "Só o som está na TV" : "Não conectado"))
                 }
                 Spacer()
                 BotaoAjuda(aberto: $ajuda)
@@ -210,12 +211,17 @@ private struct CartaoMonitor: View {
                 .frame(height: 210)
                 Text(ligado ? "Mesa no monitor" : "Esperando um monitor")
                     .font(.system(size: 20, weight: .semibold))
-                Text(ligado ? "Use o iPhone como trackpad e teclado." : "Ligue por cabo USB‑C ou Lightning, ou espelhe a tela por AirPlay.")
+                Text(ligado ? "Use o iPhone como trackpad e teclado." : (Aparelho.caboFunciona ? "Ligue por cabo ou espelhe a tela por AirPlay (Espelhar Tela)." : "Espelhe a tela por AirPlay (Espelhar Tela) ou use o modo Sem fio."))
                     .font(.system(size: 15))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(.top, 4)
                     .padding(.horizontal, 12)
+                if soSom {
+                    AvisoSoSom()
+                        .padding(.top, 14)
+                        .transition(.opacity)
+                }
                 HStack(spacing: 8) {
                     OpcaoLigacao(simbolo: "cable.connector", titulo: "Cabo") { ajuda = true }
                     OpcaoLigacao(simbolo: "airplayvideo", titulo: "AirPlay") { ajuda = true }
@@ -239,7 +245,7 @@ private struct CartaoMonitor: View {
         .alert("Como ligar um monitor", isPresented: $ajuda) {
             Button("Entendi", role: .cancel) {}
         } message: {
-            Text("Com cabo: iPhone com USB‑C liga direto num monitor ou TV; com Lightning, use o adaptador AV da Apple. Sem fio: abra a Central de Controle, toque em Espelhar Tela e escolha uma Apple TV ou TV com AirPlay. A mesa abre sozinha no monitor e o iPhone vira o trackpad.\n\nSem fio (navegador): toque em Sem fio e abra o endereço que aparece no navegador de um computador ou TV da mesma rede Wi‑Fi. Funciona em qualquer iPhone, sem cabo e sem Apple TV.")
+            Text("\(Aparelho.textoCabo)\n\nAirPlay: abra a Central de Controle, toque em Espelhar Tela (os dois retângulos) e escolha a Apple TV ou a TV com AirPlay. O botão de AirPlay do som só leva o áudio. A mesa abre sozinha na TV e o iPhone vira o trackpad.\n\nSem fio (navegador): toque em Sem fio e abra o endereço que aparece no navegador de um computador ou TV da mesma rede Wi‑Fi. É mais lento que o cabo e o AirPlay, mas funciona em qualquer iPhone.")
         }
     }
 }
@@ -571,6 +577,10 @@ private struct PainelAjustesInicio: View {
                 .padding(16)
                 .background(FundoCartao(raio: 22))
                 .tint(Color(hex: 0x4F7BFF))
+
+                TituloSecao("Diagnóstico do monitor")
+                CartaoDiagnostico()
+                    .background(FundoCartao(raio: 22))
 
                 Button {
                     Haptica.leve()

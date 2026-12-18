@@ -112,7 +112,7 @@ extension Mesa {
         case "barra-ajuda":
             return [
                 ItemMenu(titulo: "Como ligar num monitor", acao: {
-                    m.avisa("Ligar num monitor", "Cabo USB‑C/HDMI ou AirPlay (Espelhar Tela).", simbolo: "display")
+                    m.avisa("Ligar num monitor", Aparelho.caboFunciona ? "Adaptador HDMI ou AirPlay: Central de Controle, Espelhar Tela." : "AirPlay: Central de Controle, Espelhar Tela. Este iPhone não passa vídeo pelo cabo.", simbolo: "display")
                 }),
                 ItemMenu(titulo: "Atalhos de teclado", acao: {
                     m.avisa("Atalhos", "⌘T aba · ⌘L endereço · ⌘K busca · ⌘W fecha · ⌘M minimiza", simbolo: "keyboard")

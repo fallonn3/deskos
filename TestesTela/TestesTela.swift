@@ -138,6 +138,21 @@ final class TestesTela: XCTestCase {
         }
     }
 
+    /// AirPlay levando só o som: o cartão Monitor ensina o Espelhar Tela; Ajustes mostra o diagnóstico.
+    func test7SoSom() {
+        let app = abre(["DESK_SOM_AIRPLAY": "1", "DESK_INICIO": "1"], deitado: false)
+        sleep(3)
+        XCTAssertTrue(elemento(app, "aviso-so-som").waitForExistence(timeout: 5))
+        foto("21-so-som")
+        toca(app, "aba-Ajustes")
+        sleep(1)
+        let diag = elemento(app, "diagnostico")
+        for _ in 0..<6 where !diag.isHittable { app.swipeUp() }
+        sleep(1)
+        foto("22-diagnostico")
+        XCTAssertTrue(diag.exists)
+    }
+
     // MARK: transmissão sem fio: o teste faz o papel do navegador
 
     func test6SemFio() {

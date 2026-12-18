@@ -407,7 +407,7 @@ enum Arquivos {
             estilo.paragraphSpacing = 14
             let corpo = """
             Ligar num monitor
-            Use um cabo USB‑C para HDMI (ou o adaptador Lightning para HDMI). Também dá para usar o AirPlay: Central de Controle, Espelhar Tela. O DeskOS aparece no monitor e o iPhone vira o controle.
+            A maioria dos iPhones com USB‑C (15 em diante) passa vídeo por um adaptador USB‑C para HDMI; o iPhone 16e não. Com Lightning, use o adaptador Lightning Digital AV da Apple. Sem cabo, use o AirPlay: Central de Controle, Espelhar Tela (o botão de AirPlay do som só leva o áudio). O DeskOS aparece no monitor e o iPhone vira o controle.
 
             Trackpad
             Deslize um dedo para mover o cursor. Toque para clicar. Toque com dois dedos para o clique direito. Deslize dois dedos para rolar. Toque duas vezes e segure para arrastar janelas.

@@ -34,6 +34,7 @@ final class CenaPrincipal: UIResponder, UIWindowSceneDelegate {
         window = janela
         Mesa.shared.cenaTelefone = cena
         Mesa.shared.atualizaOrientacao()
+        DiagnosticoTelas.shared.comeca()
         if ProcessInfo.processInfo.environment["DESK_TRANSMITE"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Transmissao.shared.liga() }
         }
@@ -41,6 +42,7 @@ final class CenaPrincipal: UIResponder, UIWindowSceneDelegate {
 
     func sceneWillEnterForeground(_ scene: UIScene) {
         Transmissao.shared.voltouAoApp()
+        DiagnosticoTelas.shared.verifica()
     }
 }
 
@@ -50,6 +52,12 @@ final class CenaExterna: UIResponder, UIWindowSceneDelegate {
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         guard let cena = scene as? UIWindowScene else { return }
+        monta(cena)
+        DiagnosticoTelas.shared.registra("monitor: \(Int(cena.screen.nativeBounds.width))×\(Int(cena.screen.nativeBounds.height))")
+    }
+
+    func monta(_ cena: UIWindowScene) {
+        guard window == nil else { return }
         let janela = UIWindow(windowScene: cena)
         janela.rootViewController = UIHostingController(rootView: RaizExterna())
         janela.isHidden = false
@@ -57,9 +65,16 @@ final class CenaExterna: UIResponder, UIWindowSceneDelegate {
         Mesa.shared.conecta(cena.screen)
     }
 
+    /// Espelhamento que começou com o app em segundo plano: a mesa assume a tela quando ele volta.
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        guard let cena = scene as? UIWindowScene else { return }
+        if window == nil { monta(cena) }
+        else if Mesa.shared.telaExterna == nil || Mesa.shared.telaVirtual { Mesa.shared.conecta(cena.screen) }
+    }
+
     func sceneDidDisconnect(_ scene: UIScene) {
         window = nil
-        Mesa.shared.desconecta()
+        if !Mesa.shared.telaVirtual { Mesa.shared.desconecta() }
     }
 }
 
