@@ -23,6 +23,10 @@ struct Controle: View {
             }
             .padding(.horizontal, 4)
 
+            if mesa.telaVirtual {
+                FaixaTransmissao()
+            }
+
             ZStack {
                 SuperficieTrackpad()
                 if !mesa.usouTrackpad {
@@ -326,5 +330,44 @@ final class Trackpad: UIView {
         a.duration = 0.35
         brilho.add(a, forKey: "some")
         brilho.opacity = 0
+    }
+}
+
+
+/// No trackpad, enquanto a mesa vai para o navegador: endereço, código, FPS e parar.
+struct FaixaTransmissao: View {
+    let sem = Transmissao.shared
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "dot.radiowaves.left.and.right")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.green)
+                .symbolEffect(.variableColor.iterative, options: .repeating)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(sem.url ?? "Sem fio")
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text("Código \(sem.codigo) · \(sem.fps) fps · não saia do app")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Button {
+                Haptica.leve()
+                sem.desliga()
+            } label: {
+                Text("Parar")
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 14)
+                    .frame(height: 32)
+                    .background(Color.white.opacity(0.12), in: Capsule())
+            }
+            .buttonStyle(EstiloAperto())
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }

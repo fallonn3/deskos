@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>DeskOS</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: #000; color: #f2f3f7; overflow: hidden;
+    font: 15px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif; }
+  #fundo { position: fixed; inset: 0; background:
+      radial-gradient(60% 60% at 25% 30%, #3f6bff 0%, transparent 70%),
+      radial-gradient(50% 50% at 80% 20%, #a64dff 0%, transparent 70%),
+      radial-gradient(45% 45% at 60% 95%, #00c9c0 0%, transparent 70%),
+      linear-gradient(#0a0f2c, #1b2370); filter: saturate(1.1); }
+  #entrada { position: fixed; inset: 0; display: grid; place-items: center; }
+  .cartao { width: min(440px, 92vw); padding: 34px 30px 28px; border-radius: 28px; text-align: center;
+    background: rgba(255,255,255,.12); backdrop-filter: blur(30px) saturate(1.6); -webkit-backdrop-filter: blur(30px) saturate(1.6);
+    border: 1px solid rgba(255,255,255,.28); box-shadow: 0 30px 80px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.35); }
+  .marca { width: 64px; height: 64px; margin: 0 auto 16px; border-radius: 15px;
+    background: linear-gradient(#5684ff, #5c34e2); display: grid; place-items: center; box-shadow: 0 8px 24px rgba(60,60,200,.45); }
+  .marca i { width: 40px; height: 27px; border-radius: 4px; background: #fff; position: relative; }
+  .marca i::after { content: ""; position: absolute; inset: 3px; border-radius: 2px; background: linear-gradient(#28388c, #7846d2); }
+  h1 { font-size: 24px; font-weight: 700; letter-spacing: -.01em; }
+  p.sub { color: rgba(255,255,255,.72); margin-top: 6px; }
+  .digitos { display: flex; gap: 12px; justify-content: center; margin: 26px 0 10px; }
+  .digitos input { width: 62px; height: 74px; border-radius: 16px; border: 1px solid rgba(255,255,255,.3);
+    background: rgba(0,0,0,.22); color: #fff; font-size: 34px; font-weight: 600; text-align: center; outline: none; caret-color: #7da2ff; }
+  .digitos input:focus { border-color: #7da2ff; box-shadow: 0 0 0 4px rgba(125,162,255,.3); }
+  #estado { min-height: 22px; font-size: 14px; color: rgba(255,255,255,.75); }
+  #estado.erro { color: #ff9b9b; }
+  #tela { position: fixed; inset: 0; display: none; background: #000; cursor: none; }
+  #tela video, #tela canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  #info { position: fixed; top: 10px; right: 10px; padding: 7px 11px; border-radius: 12px; display: none; cursor: pointer; z-index: 3;
+    font: 600 12px/1.35 ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: #fff;
+    background: rgba(20,20,28,.55); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid rgba(255,255,255,.2); }
+  #info.escondido { opacity: .0; }
+  #info.escondido:hover { opacity: .6; }
+  #aviso { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); padding: 10px 16px; border-radius: 14px; display: none; z-index: 3;
+    background: rgba(20,20,28,.7); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid rgba(255,255,255,.2); font-size: 14px; }
+</style>
+</head>
+<body>
+<div id="fundo"></div>
+<div id="entrada">
+  <div class="cartao">
+    <div class="marca"><i></i></div>
+    <h1>DeskOS</h1>
+    <p class="sub">Digite o código que aparece no iPhone</p>
+    <div class="digitos">
+      <input inputmode="numeric" maxlength="1" autocomplete="off" aria-label="Dígito 1">
+      <input inputmode="numeric" maxlength="1" autocomplete="off" aria-label="Dígito 2">
+      <input inputmode="numeric" maxlength="1" autocomplete="off" aria-label="Dígito 3">
+      <input inputmode="numeric" maxlength="1" autocomplete="off" aria-label="Dígito 4">
+    </div>
+    <div id="estado">Conectando ao iPhone…</div>
+  </div>
+</div>
+<div id="tela"></div>
+<div id="info" title="Clique para esconder (tecla I)"></div>
+<div id="aviso"></div>
+<script>
+"use strict";
+// Protocolo (iPhone → navegador), binário: [u8 tipo][f64 tempo em ms no relógio do iPhone][dados]
+//   1 = configuração H.264 (avcC), 2 = quadro-chave (AVCC), 3 = quadro (AVCC), 4 = JPEG
+// Texto (JSON): {t:"info",w,h} {t:"ok"} {t:"erro",m} {t:"p",a,s}
+// Navegador → iPhone (JSON): {t:"ola",codigo,modo:"h264"|"jpeg"} {t:"p",a} {t:"chave"}
+const $ = s => document.querySelector(s);
+const caixas = [...document.querySelectorAll(".digitos input")];
+const estado = $("#estado"), tela = $("#tela"), info = $("#info"), aviso = $("#aviso");
+const params = new URLSearchParams(location.search);
+const portaWS = params.get("ws") || (Number(location.port || 80) + 1);
+const urlWS = `ws://${location.hostname}:${portaWS}`;
+
+// Qual caminho de vídeo este navegador aguenta
+const temWebCodecs = window.isSecureContext && "VideoDecoder" in window;
+const temMSE = "MediaSource" in window && MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E028"');
+let modo = params.get("modo") || (temWebCodecs ? "webcodecs" : temMSE ? "mse" : "jpeg");
+
+let ws = null, codigo = sessionStorage.getItem("deskos-codigo") || "", pareado = false;
+let largura = 1920, altura = 1080;
+let offset = 0, temOffset = false;         // relógio do iPhone − performance.now()
+let quadros = 0, fps = 0, atraso = null, ultimoSeg = performance.now();
+let recebidos = 0, bytesSeg = 0, kbps = 0;
+
+// ---------- entrada do código ----------
+caixas.forEach((c, i) => {
+  c.addEventListener("input", () => {
+    c.value = c.value.replace(/\D/g, "").slice(-1);
+    if (c.value && i < 3) caixas[i + 1].focus();
+    const v = caixas.map(x => x.value).join("");
+    if (v.length === 4) { codigo = v; entra(); }
+  });
+  c.addEventListener("keydown", e => {
+    if (e.key === "Backspace" && !c.value && i > 0) caixas[i - 1].focus();
+  });
+  c.addEventListener("paste", e => {
+    const t = (e.clipboardData.getData("text") || "").replace(/\D/g, "").slice(0, 4);
+    if (t.length === 4) { e.preventDefault(); t.split("").forEach((d, k) => caixas[k].value = d); codigo = t; entra(); }
+  });
+});
+function mostraEstado(t, erro) { estado.textContent = t; estado.className = erro ? "erro" : ""; }
+function limpaCaixas() { caixas.forEach(c => c.value = ""); caixas[0].focus(); }
+
+// ---------- conexão ----------
+function conecta() {
+  ws = new WebSocket(urlWS);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => { mostraEstado(codigo ? "Entrando…" : "Digite o código que aparece no iPhone"); if (codigo) entra(); else caixas[0].focus(); };
+  ws.onmessage = e => typeof e.data === "string" ? texto(JSON.parse(e.data)) : binario(e.data);
+  ws.onclose = () => {
+    if (pareado) mostraAviso("Conexão perdida. Tentando de novo…");
+    pareado = false;
+    setTimeout(conecta, 1200);
+  };
+  ws.onerror = () => mostraEstado("Não achei o iPhone. Ele está com o DeskOS aberto e na mesma rede Wi‑Fi?", true);
+}
+function envia(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+function entra() {
+  if (!ws || ws.readyState !== 1) return;
+  mostraEstado("Entrando…");
+  envia({ t: "ola", codigo, modo: modo === "jpeg" ? "jpeg" : "h264" });
+}
+function texto(m) {
+  if (m.t === "info") { largura = m.w; altura = m.h; }
+  else if (m.t === "ok") {
+    pareado = true; sessionStorage.setItem("deskos-codigo", codigo);
+    $("#entrada").style.display = "none"; $("#fundo").style.display = "none";
+    tela.style.display = "block"; info.style.display = "block"; esconde(aviso);
+    preparaVideo(); sincroniza();
+  } else if (m.t === "erro") {
+    sessionStorage.removeItem("deskos-codigo"); codigo = "";
+    mostraEstado(m.m || "Código errado", true); limpaCaixas();
+  } else if (m.t === "p") {
+    const agora = performance.now();
+    const rtt = agora - m.a;
+    const novo = m.s - (m.a + rtt / 2);
+    offset = temOffset ? offset * 0.8 + novo * 0.2 : novo; temOffset = true;
+  }
+}
+function sincroniza() { if (pareado) { envia({ t: "p", a: performance.now() }); setTimeout(sincroniza, 1000); } }
+function mostraAviso(t) { aviso.textContent = t; aviso.style.display = "block"; }
+function esconde(el) { el.style.display = "none"; }
+
+function binario(buf) {
+  const v = new DataView(buf);
+  const tipo = v.getUint8(0), tempo = v.getFloat64(1);
+  const dados = new Uint8Array(buf, 9);
+  recebidos++; bytesSeg += buf.byteLength;
+  if (tipo === 1) video.config(dados);
+  else if (tipo === 2 || tipo === 3) video.quadro(dados, tipo === 2, tempo);
+  else if (tipo === 4) video.jpeg(dados, tempo);
+}
+
+// ---------- vídeo ----------
+let video = null;
+function preparaVideo() {
+  if (video) video.fecha();
+  tela.innerHTML = "";
+  video = modo === "webcodecs" ? new ViaWebCodecs() : modo === "mse" ? new ViaMSE() : new ViaJPEG();
+}
+function marcaQuadro(tempo) {
+  quadros++;
+  if (temOffset && tempo) {
+    const a = performance.now() + offset - tempo;
+    atraso = atraso == null ? a : atraso * 0.85 + a * 0.15;
+  }
+}
+
+class ViaWebCodecs {
+  constructor() {
+    this.canvas = document.createElement("canvas"); tela.appendChild(this.canvas);
+    this.ctx = this.canvas.getContext("2d"); this.dec = null; this.esperaChave = true; this.tempos = new Map();
+  }
+  config(avcc) {
+    const codec = "avc1." + [...avcc.slice(1, 4)].map(b => b.toString(16).padStart(2, "0")).join("");
+    if (this.dec) this.dec.close();
+    this.dec = new VideoDecoder({
+      output: f => {
+        if (this.canvas.width !== f.displayWidth) { this.canvas.width = f.displayWidth; this.canvas.height = f.displayHeight; }
+        this.ctx.drawImage(f, 0, 0); marcaQuadro(this.tempos.get(f.timestamp)); this.tempos.delete(f.timestamp); f.close();
+      },
+      error: e => { console.warn(e); this.esperaChave = true; envia({ t: "chave" }); },
+    });
+    this.dec.configure({ codec, description: avcc.slice(), optimizeForLatency: true, hardwareAcceleration: "prefer-hardware" });
+    this.esperaChave = true;
+  }
+  quadro(d, chave, tempo) {
+    if (!this.dec || this.dec.state !== "configured") return;
+    if (this.esperaChave && !chave) return;
+    this.esperaChave = false;
+    const ts = Math.round(tempo * 1000);
+    this.tempos.set(ts, tempo);
+    if (this.dec.decodeQueueSize > 4 && !chave) return; // atrasou: pula até alcançar
+    this.dec.decode(new EncodedVideoChunk({ type: chave ? "key" : "delta", timestamp: ts, data: d }));
+  }
+  jpeg() {}
+  fecha() { if (this.dec) try { this.dec.close(); } catch (e) {} }
+}
+
+// H.264 → fMP4 → Media Source. Funciona em http comum (sem contexto seguro).
+class ViaMSE {
+  constructor() {
+    this.el = document.createElement("video");
+    this.el.muted = true; this.el.autoplay = true; this.el.playsInline = true; this.el.disablePictureInPicture = true;
+    tela.appendChild(this.el);
+    this.ms = new MediaSource(); this.sb = null; this.fila = []; this.seq = 1; this.n = 0; this.tempos = new Map();
+    this.avcc = null; this.esperaChave = true;
+    this.el.src = URL.createObjectURL(this.ms);
+    this.ms.addEventListener("sourceopen", () => this.abre());
+    if ("requestVideoFrameCallback" in this.el) {
+      const cb = (_, meta) => { marcaQuadro(this.tempoEm(meta.mediaTime)); this.el.requestVideoFrameCallback(cb); };
+      this.el.requestVideoFrameCallback(cb);
+    } else {
+      this.el.addEventListener("timeupdate", () => marcaQuadro(this.tempoEm(this.el.currentTime)));
+    }
+    this.vigia = setInterval(() => this.alcanca(), 250);
+  }
+  abre() { if (this.avcc && !this.sb) this.criaBuffer(); }
+  criaBuffer() {
+    if (this.ms.readyState !== "open") return;
+    const codec = "avc1." + [...this.avcc.slice(1, 4)].map(b => b.toString(16).padStart(2, "0")).join("");
+    this.sb = this.ms.addSourceBuffer(`video/mp4; codecs="${codec}"`);
+    // "sequence": cada quadro vem logo depois do anterior, sem buracos. Assim o MSE
+    // nunca vê descontinuidade (que o faria jogar quadros fora até o próximo quadro-chave).
+    this.sb.mode = "sequence";
+    this.sb.addEventListener("updateend", () => this.bombeia());
+    this.fila.unshift(MP4.init(this.avcc, largura, altura));
+    this.bombeia();
+  }
+  config(avcc) {
+    const igual = this.avcc && this.avcc.length === avcc.length && this.avcc.every((b, i) => b === avcc[i]);
+    if (igual) return;
+    if (this.sb) { preparaVideo(); video.config(avcc); return; } // mudou o formato: recomeça limpo
+    this.avcc = avcc.slice();
+    if (this.ms.readyState === "open") this.criaBuffer();
+  }
+  quadro(d, chave, tempo) {
+    if (!this.avcc) return;
+    if (this.esperaChave && !chave) return;
+    this.esperaChave = false;
+    const i = this.n++;
+    this.tempos.set(i, tempo);
+    this.tempos.delete(i - 300);
+    this.fila.push(MP4.fragmento(this.seq++, i * 1000, 1000, chave, d));
+    if (this.fila.length > 30) { this.fila = this.fila.filter((_, i) => i === 0); this.esperaChave = true; envia({ t: "chave" }); }
+    this.bombeia();
+  }
+  bombeia() {
+    if (!this.sb || this.sb.updating || !this.fila.length) return;
+    try { this.sb.appendBuffer(this.fila.shift()); }
+    catch (e) { console.warn(e); this.limpa(); }
+  }
+  limpa() {
+    try {
+      const b = this.sb.buffered;
+      if (b.length && b.end(b.length - 1) - b.start(0) > 10 && !this.sb.updating) this.sb.remove(0, b.end(b.length - 1) - 4);
+    } catch (e) {}
+  }
+  alcanca() {
+    const b = this.el.buffered;
+    if (!b.length) return;
+    const fim = b.end(b.length - 1);
+    if (this.el.paused) this.el.play().catch(() => {});
+    const folga = fim - this.el.currentTime;
+    if (folga > 0.25) this.el.currentTime = fim - 0.04;         // ficou para trás: pula para o fim
+    else if (folga > 0.1) this.el.playbackRate = 1.15;          // um pouco atrás: acelera de leve
+    else this.el.playbackRate = 1;
+    if (fim - b.start(0) > 20 && !this.sb.updating) this.sb.remove(0, fim - 5);
+  }
+  tempoEm(segundos) { return this.tempos.get(Math.round(segundos * 30)); }
+  jpeg() {}
+  fecha() { clearInterval(this.vigia); try { this.el.removeAttribute("src"); this.el.load(); } catch (e) {} }
+}
+
+class ViaJPEG {
+  constructor() { this.img = document.createElement("canvas"); tela.appendChild(this.img); this.ctx = this.img.getContext("2d"); this.ocupado = false; }
+  config() {} quadro() {}
+  jpeg(d, tempo) {
+    if (this.ocupado) return; // ainda desenhando o anterior: pula este
+    this.ocupado = true;
+    const blob = new Blob([d], { type: "image/jpeg" });
+    const fim = img => {
+      if (this.img.width !== img.width) { this.img.width = img.width; this.img.height = img.height; }
+      this.ctx.drawImage(img, 0, 0); marcaQuadro(tempo); this.ocupado = false;
+    };
+    if (window.createImageBitmap) createImageBitmap(blob).then(b => { fim(b); b.close && b.close(); }, () => this.ocupado = false);
+    else { const im = new Image(); const u = URL.createObjectURL(blob); im.onload = () => { fim(im); URL.revokeObjectURL(u); }; im.onerror = () => this.ocupado = false; im.src = u; }
+  }
+  fecha() {}
+}
+
+// ---------- fMP4 mínimo (ISO BMFF) ----------
+const MP4 = (() => {
+  const u32 = n => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+  const u16 = n => [(n >>> 8) & 255, n & 255];
+  const txt = s => [...s].map(c => c.charCodeAt(0));
+  const caixa = (tipo, ...partes) => {
+    const corpo = partes.flatMap(p => p instanceof Uint8Array ? [...p] : p);
+    return [...u32(8 + corpo.length), ...txt(tipo), ...corpo];
+  };
+  const cheia = (tipo, versao, flags, ...partes) => caixa(tipo, [versao, ...u32(flags).slice(1)], ...partes);
+  const matriz = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000].flatMap(u32);
+  const ESCALA = 30000; // 1 quadro = 1000 unidades = 1/30 s exato
+  function init(avcc, w, h) {
+    const ftyp = caixa("ftyp", txt("isom"), u32(512), txt("isom"), txt("iso5"), txt("avc1"), txt("mp41"));
+    const mvhd = cheia("mvhd", 0, 0, u32(0), u32(0), u32(ESCALA), u32(0), u32(0x10000), u16(0x100), u16(0), u32(0), u32(0), matriz, new Array(24).fill(0), u32(2));
+    const tkhd = cheia("tkhd", 0, 3, u32(0), u32(0), u32(1), u32(0), u32(0), u32(0), u32(0), u16(0), u16(0), u16(0), u16(0), matriz, u32(w << 16), u32(h << 16));
+    const mdhd = cheia("mdhd", 0, 0, u32(0), u32(0), u32(ESCALA), u32(0), u16(0x55c4), u16(0));
+    const hdlr = cheia("hdlr", 0, 0, u32(0), txt("vide"), new Array(12).fill(0), txt("DeskOS"), [0]);
+    const avc1 = caixa("avc1", new Array(6).fill(0), u16(1), new Array(16).fill(0), u16(w), u16(h), u32(0x480000), u32(0x480000), u32(0), u16(1),
+      new Array(32).fill(0), u16(0x18), u16(0xffff), caixa("avcC", avcc));
+    const stbl = caixa("stbl", cheia("stsd", 0, 0, u32(1), avc1), cheia("stts", 0, 0, u32(0)), cheia("stsc", 0, 0, u32(0)), cheia("stsz", 0, 0, u32(0), u32(0)), cheia("stco", 0, 0, u32(0)));
+    const minf = caixa("minf", cheia("vmhd", 0, 1, new Array(8).fill(0)), caixa("dinf", cheia("dref", 0, 0, u32(1), cheia("url ", 0, 1))), stbl);
+    const trak = caixa("trak", tkhd, caixa("mdia", mdhd, hdlr, minf));
+    const mvex = caixa("mvex", cheia("trex", 0, 0, u32(1), u32(1), u32(0), u32(0), u32(0)));
+    return new Uint8Array([...ftyp, ...caixa("moov", mvhd, trak, mvex)]);
+  }
+  function fragmento(seq, decodifica, duracao, chave, dados) {
+    const flags = chave ? 0x02000000 : 0x01010000;
+    const montar = off => caixa("moof",
+      cheia("mfhd", 0, 0, u32(seq)),
+      caixa("traf",
+        cheia("tfhd", 0, 0x020000, u32(1)),
+        cheia("tfdt", 1, 0, u32(0), u32(decodifica)),
+        cheia("trun", 0, 0x000701, u32(1), u32(off), u32(duracao), u32(dados.length), u32(flags))));
+    const tam = montar(0).length;
+    const moof = montar(tam + 8);
+    const out = new Uint8Array(tam + 8 + dados.length);
+    out.set(moof, 0); out.set(u32(8 + dados.length), tam); out.set(txt("mdat"), tam + 4); out.set(dados, tam + 8);
+    return out;
+  }
+  return { init, fragmento };
+})();
+
+// ---------- painel de FPS e atraso ----------
+setInterval(() => {
+  const agora = performance.now(), s = (agora - ultimoSeg) / 1000;
+  fps = Math.round(quadros / s); kbps = Math.round(bytesSeg * 8 / 1000 / s);
+  quadros = 0; bytesSeg = 0; ultimoSeg = agora;
+  const nomes = { webcodecs: "H.264", mse: "H.264", jpeg: "JPEG" };
+  info.textContent = `${fps} fps · ${atraso == null ? "—" : Math.max(0, Math.round(atraso)) + " ms"} · ${nomes[modo]} · ${(kbps / 1000).toFixed(1)} Mb/s`;
+}, 1000);
+function alternaInfo() { info.classList.toggle("escondido"); localStorage.setItem("deskos-info", info.classList.contains("escondido") ? "0" : "1"); }
+if (localStorage.getItem("deskos-info") === "0") info.classList.add("escondido");
+info.addEventListener("click", alternaInfo);
+document.addEventListener("keydown", e => { if (pareado && (e.key === "i" || e.key === "I")) alternaInfo(); });
+tela.addEventListener("dblclick", () => {
+  const el = document.documentElement;
+  if (document.fullscreenElement) document.exitFullscreen(); else (el.requestFullscreen || el.webkitRequestFullscreen || (() => {})).call(el);
+});
+// Para testes: expõe o estado
+window.__deskos = () => ({ modo, pareado, fps, atraso, recebidos, temOffset });
+conecta();
+</script>
+</body>
+</html>

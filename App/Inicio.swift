@@ -165,6 +165,7 @@ private struct PainelInicio: View {
 
 private struct CartaoMonitor: View {
     let mesa = Mesa.shared
+    let sem = Transmissao.shared
     @State private var pulsa = false
     @State private var ajuda = false
 
@@ -182,34 +183,53 @@ private struct CartaoMonitor: View {
                 Spacer()
                 BotaoAjuda(aberto: $ajuda)
             }
-            ZStack {
-                ForEach(0..<3) { i in
+            if sem.ativa {
+                PainelSemFio()
+                    .padding(.top, 16)
+                    .transition(.opacity.combined(with: .scale(scale: 0.97)))
+            } else {
+                ZStack {
+                    ForEach(0..<3) { i in
+                        Circle()
+                            .stroke(Color(hex: 0x5B8CFF).opacity(0.5), lineWidth: 1.5)
+                            .frame(width: 112, height: 112)
+                            .scaleEffect(pulsa ? 1.0 + 0.42 * CGFloat(i + 1) : 1)
+                            .opacity(pulsa ? 0 : 0.9)
+                            .animation(.easeOut(duration: 2.4).repeatForever(autoreverses: false).delay(Double(i) * 0.8), value: pulsa)
+                    }
                     Circle()
-                        .stroke(Color(hex: 0x5B8CFF).opacity(0.5), lineWidth: 1.5)
+                        .fill(.thinMaterial)
+                        .overlay(Circle().stroke(.white.opacity(0.12), lineWidth: 1))
                         .frame(width: 112, height: 112)
-                        .scaleEffect(pulsa ? 1.0 + 0.42 * CGFloat(i + 1) : 1)
-                        .opacity(pulsa ? 0 : 0.9)
-                        .animation(.easeOut(duration: 2.4).repeatForever(autoreverses: false).delay(Double(i) * 0.8), value: pulsa)
+                        .shadow(color: .black.opacity(0.25), radius: 14, y: 6)
+                    Image(systemName: ligado ? "checkmark" : "display")
+                        .font(.system(size: 38, weight: .medium))
+                        .foregroundStyle(ligado ? Color.green : Color(hex: 0x5B8CFF))
+                        .contentTransition(.symbolEffect(.replace))
                 }
-                Circle()
-                    .fill(.thinMaterial)
-                    .overlay(Circle().stroke(.white.opacity(0.12), lineWidth: 1))
-                    .frame(width: 112, height: 112)
-                    .shadow(color: .black.opacity(0.25), radius: 14, y: 6)
-                Image(systemName: ligado ? "checkmark" : "display")
-                    .font(.system(size: 38, weight: .medium))
-                    .foregroundStyle(ligado ? Color.green : Color(hex: 0x5B8CFF))
-                    .contentTransition(.symbolEffect(.replace))
+                .frame(height: 210)
+                Text(ligado ? "Mesa no monitor" : "Esperando um monitor")
+                    .font(.system(size: 20, weight: .semibold))
+                Text(ligado ? "Use o iPhone como trackpad e teclado." : "Ligue por cabo USB‑C ou Lightning, ou espelhe a tela por AirPlay.")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 4)
+                    .padding(.horizontal, 12)
+                HStack(spacing: 8) {
+                    OpcaoLigacao(simbolo: "cable.connector", titulo: "Cabo") { ajuda = true }
+                    OpcaoLigacao(simbolo: "airplayvideo", titulo: "AirPlay") { ajuda = true }
+                    OpcaoLigacao(simbolo: "wifi", titulo: "Sem fio", destaque: true) { sem.liga() }
+                        .accessibilityIdentifier("sem-fio")
+                }
+                .padding(.top, 16)
+                if let erro = sem.erro {
+                    Text(erro)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.red)
+                        .padding(.top, 8)
+                }
             }
-            .frame(height: 210)
-            Text(ligado ? "Mesa no monitor" : "Esperando um monitor")
-                .font(.system(size: 20, weight: .semibold))
-            Text(ligado ? "Use o iPhone como trackpad e teclado." : "Ligue por cabo USB‑C ou Lightning, ou espelhe a tela por AirPlay.")
-                .font(.system(size: 15))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.top, 4)
-                .padding(.horizontal, 12)
         }
         .padding(20)
         .padding(.bottom, 6)
@@ -219,7 +239,104 @@ private struct CartaoMonitor: View {
         .alert("Como ligar um monitor", isPresented: $ajuda) {
             Button("Entendi", role: .cancel) {}
         } message: {
-            Text("Com cabo: iPhone com USB‑C liga direto num monitor ou TV; com Lightning, use o adaptador AV da Apple. Sem fio: abra a Central de Controle, toque em Espelhar Tela e escolha uma Apple TV ou TV com AirPlay. A mesa abre sozinha no monitor e o iPhone vira o trackpad.")
+            Text("Com cabo: iPhone com USB‑C liga direto num monitor ou TV; com Lightning, use o adaptador AV da Apple. Sem fio: abra a Central de Controle, toque em Espelhar Tela e escolha uma Apple TV ou TV com AirPlay. A mesa abre sozinha no monitor e o iPhone vira o trackpad.\n\nSem fio (navegador): toque em Sem fio e abra o endereço que aparece no navegador de um computador ou TV da mesma rede Wi‑Fi. Funciona em qualquer iPhone, sem cabo e sem Apple TV.")
+        }
+    }
+}
+
+private struct OpcaoLigacao: View {
+    let simbolo: String
+    let titulo: String
+    var destaque = false
+    let acao: () -> Void
+
+    var body: some View {
+        Button {
+            Haptica.leve()
+            acao()
+        } label: {
+            VStack(spacing: 6) {
+                Image(systemName: simbolo).font(.system(size: 18, weight: .semibold))
+                Text(titulo).font(.system(size: 12, weight: .semibold))
+            }
+            .foregroundStyle(destaque ? Color.white : Color.primary)
+            .frame(maxWidth: .infinity)
+            .frame(height: 60)
+            .background {
+                if destaque {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(LinearGradient(colors: [Color(hex: 0x4F7BFF), Color(hex: 0x3A4FE0)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                } else {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.primary.opacity(0.07))
+                }
+            }
+        }
+        .buttonStyle(EstiloAperto())
+    }
+}
+
+/// Endereço, QR code e código de pareamento enquanto espera o navegador.
+private struct PainelSemFio: View {
+    let sem = Transmissao.shared
+
+    var body: some View {
+        VStack(spacing: 14) {
+            if let url = sem.url {
+                HStack(alignment: .center, spacing: 16) {
+                    if let qr = Transmissao.qr(url) {
+                        Image(uiImage: qr)
+                            .interpolation(.none)
+                            .resizable()
+                            .frame(width: 112, height: 112)
+                            .padding(8)
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("No computador ou TV, abra:")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                        Text(url)
+                            .font(.system(size: 17, weight: .semibold, design: .monospaced))
+                            .minimumScaleFactor(0.6)
+                            .lineLimit(1)
+                            .textSelection(.enabled)
+                        Text("Código")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 4)
+                        Text(sem.codigo)
+                            .font(.system(size: 34, weight: .bold, design: .rounded))
+                            .tracking(6)
+                            .accessibilityIdentifier("codigo-transmissao")
+                    }
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Esperando o navegador entrar…")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Label("Ligue o Wi‑Fi do iPhone e conecte na mesma rede do computador ou TV.", systemImage: "wifi.exclamationmark")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.secondary)
+            }
+            Label("Deixe o DeskOS aberto e a tela do iPhone ligada: fora do app o iOS pausa a transmissão.", systemImage: "exclamationmark.triangle")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                Haptica.leve()
+                sem.desliga()
+            } label: {
+                Text("Parar transmissão")
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(EstiloAperto())
         }
     }
 }

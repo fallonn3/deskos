@@ -487,6 +487,7 @@ enum Haptica {
     static func pega() { rigidoG.impactOccurred(intensity: 0.85) }
     static func selecao() { selecaoG.selectionChanged() }
     static func sucesso() { avisoG.notificationOccurred(.success) }
+    static func erro() { avisoG.notificationOccurred(.error) }
 }
 
 extension Color {

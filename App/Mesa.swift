@@ -101,6 +101,8 @@ final class Mesa {
     var modo: Modo = .toque
     var tamanho: CGSize = .zero
     var telaExterna: String?
+    /// true quando o "monitor" é um navegador recebendo a mesa por Wi‑Fi.
+    var telaVirtual = false
     var janelas: [Janela] = []
     var foco: Foco? { didSet { focoMudou(oldValue) } }
     var menu: MenuAberto?
@@ -255,7 +257,17 @@ final class Mesa {
     func conecta(_ tela: UIScreen) {
         let px = tela.nativeBounds.size
         let largura = Int(max(px.width, px.height)), altura = Int(min(px.width, px.height))
-        telaExterna = "Monitor · \(largura)×\(altura)"
+        if telaVirtual { Transmissao.shared.desliga() }
+        conectaComo("Monitor · \(largura)×\(altura)", aviso: "Use o iPhone como trackpad e teclado.")
+    }
+
+    func conectaVirtual(_ nome: String) {
+        telaVirtual = true
+        conectaComo(nome, aviso: "A mesa está no navegador. Mantenha o DeskOS aberto no iPhone.")
+    }
+
+    private func conectaComo(_ nome: String, aviso: String) {
+        telaExterna = nome
         withAnimation(.easeInOut(duration: 0.35)) { modo = .cursor }
         foco = nil
         menu = nil
@@ -264,12 +276,13 @@ final class Mesa {
         atualizaOrientacao()
         Haptica.sucesso()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-            Mesa.shared.avisa("Monitor conectado", "Use o iPhone como trackpad e teclado.", simbolo: "display")
+            Mesa.shared.avisa("Monitor conectado", aviso, simbolo: "display")
         }
     }
 
     func desconecta() {
         telaExterna = nil
+        telaVirtual = false
         withAnimation(.easeInOut(duration: 0.35)) { modo = modoFixo ?? .toque }
         foco = nil
         menu = nil

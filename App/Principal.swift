@@ -34,6 +34,13 @@ final class CenaPrincipal: UIResponder, UIWindowSceneDelegate {
         window = janela
         Mesa.shared.cenaTelefone = cena
         Mesa.shared.atualizaOrientacao()
+        if ProcessInfo.processInfo.environment["DESK_TRANSMITE"] != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Transmissao.shared.liga() }
+        }
+    }
+
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        Transmissao.shared.voltouAoApp()
     }
 }
 

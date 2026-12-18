@@ -47,6 +47,7 @@ targets:
         LSSupportsOpeningDocumentsInPlace: true
         NSAppTransportSecurity:
           NSAllowsArbitraryLoadsInWebContent: true
+        NSLocalNetworkUsageDescription: O DeskOS usa a rede Wi‑Fi para mostrar a mesa no navegador de um computador ou TV da mesma rede.
         NSCameraUsageDescription: Para sites de chamada de vídeo usarem a câmera. Só abre quando um site pede e você deixa.
         NSMicrophoneUsageDescription: Para sites de chamada e reunião usarem o microfone. Só abre quando um site pede e você deixa.
         ITSAppUsesNonExemptEncryption: false
@@ -56,9 +57,14 @@ targets:
     sources: [TestesTela]
     dependencies:
       - target: DeskOS
+    info:
+      path: TestesTela/Info.plist
+      properties:
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+          NSAllowsLocalNetworking: true
     settings:
       base:
-        GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.deskos.testestela
 schemes:
   DeskOS:

@@ -1,0 +1,530 @@
+import CoreImage
+import Network
+import QuartzCore
+import SwiftUI
+import UIKit
+import VideoToolbox
+
+/// Mostra a mesa num navegador da mesma rede Wi‑Fi, sem cabo.
+///
+/// O iPhone abre dois servidores: HTTP na porta 8080 (entrega a página `receptor.html`)
+/// e WebSocket na 8081 (código de 4 dígitos, depois os quadros). A mesa é desenhada
+/// numa janela fora da tela de 1920×1080, codificada em H.264 pelo VideoToolbox e
+/// enviada em pedaços AVCC. Navegadores sem H.264 recebem JPEG.
+///
+/// Pacote binário: [u8 tipo][f64 tempo em ms][dados]: 1 avcC, 2 quadro-chave, 3 quadro, 4 JPEG.
+@MainActor
+@Observable
+final class Transmissao {
+    static let shared = Transmissao()
+    static let portaHTTP: UInt16 = 8080
+    static let largura = 1920, altura = 1080
+
+    var ativa = false
+    var codigo = "0000"
+    var endereco: String?
+    var erro: String?
+    var conectados = 0
+    var fps = 0
+
+    @ObservationIgnored private var http: NWListener?
+    @ObservationIgnored private var ws: NWListener?
+    @ObservationIgnored private var clientes: [ObjectIdentifier: Cliente] = [:]
+    @ObservationIgnored private var janela: UIWindow?
+    @ObservationIgnored private var relogio: Relogio?
+    @ObservationIgnored private var codificador: Codificador?
+    @ObservationIgnored private var pool: CVPixelBufferPool?
+    @ObservationIgnored private var contador = 0
+    @ObservationIgnored private var quadrosSeg = 0
+    @ObservationIgnored private var inicioSeg = CACurrentMediaTime()
+    @ObservationIgnored private let filaJPEG = DispatchQueue(label: "deskos.jpeg", qos: .userInitiated)
+    @ObservationIgnored private var fazendoJPEG = false
+
+    var url: String? { endereco.map { "http://\($0):\(Self.portaHTTP)" } }
+
+    // MARK: liga e desliga
+
+    func liga(codigo fixo: String? = nil) {
+        guard !ativa else { return }
+        guard Mesa.shared.telaExterna == nil || Mesa.shared.telaVirtual else {
+            erro = "Desligue o monitor por cabo antes."
+            return
+        }
+        erro = nil
+        codigo = fixo ?? ProcessInfo.processInfo.environment["DESK_CODIGO"] ?? String(format: "%04d", Int.random(in: 0...9999))
+        endereco = Self.ipWiFi()
+        do {
+            let h = try NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: Self.portaHTTP)!)
+            h.newConnectionHandler = { c in MainActor.assumeIsolated { Transmissao.shared.serveHTTP(c) } }
+            h.stateUpdateHandler = { estado in
+                if case .failed(let e) = estado { MainActor.assumeIsolated { Transmissao.shared.falhou(e) } }
+            }
+            h.start(queue: .main)
+            http = h
+
+            let parametros = NWParameters.tcp
+            let opcoes = NWProtocolWebSocket.Options()
+            opcoes.autoReplyPing = true
+            opcoes.maximumMessageSize = 1 << 20
+            parametros.defaultProtocolStack.applicationProtocols.insert(opcoes, at: 0)
+            let w = try NWListener(using: parametros, on: NWEndpoint.Port(rawValue: Self.portaHTTP + 1)!)
+            w.newConnectionHandler = { c in MainActor.assumeIsolated { Transmissao.shared.novoCliente(c) } }
+            w.stateUpdateHandler = { estado in
+                if case .failed(let e) = estado { MainActor.assumeIsolated { Transmissao.shared.falhou(e) } }
+            }
+            w.start(queue: .main)
+            ws = w
+        } catch {
+            falhou(error)
+            return
+        }
+        withAnimation(.easeInOut(duration: 0.3)) { ativa = true }
+        UIApplication.shared.isIdleTimerDisabled = true
+        Haptica.sucesso()
+    }
+
+    func desliga() {
+        http?.cancel(); http = nil
+        ws?.cancel(); ws = nil
+        for c in clientes.values { c.conexao.cancel() }
+        clientes.removeAll()
+        paraCaptura()
+        withAnimation(.easeInOut(duration: 0.3)) {
+            ativa = false
+            conectados = 0
+        }
+        UIApplication.shared.isIdleTimerDisabled = false
+    }
+
+    private func falhou(_ e: Error) {
+        desliga()
+        erro = "Não consegui abrir a transmissão (\(e.localizedDescription))."
+    }
+
+    /// Volta do segundo plano: o iOS pode ter derrubado os servidores.
+    func voltouAoApp() {
+        guard ativa else { return }
+        if http?.state != .ready || ws?.state != .ready {
+            let mesmoCodigo = codigo // quem já estava no navegador entra de novo sozinho
+            desliga()
+            liga(codigo: mesmoCodigo)
+        }
+        endereco = Self.ipWiFi()
+    }
+
+    // MARK: HTTP (só a página)
+
+    private func serveHTTP(_ c: NWConnection) {
+        c.start(queue: .main)
+        c.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) { dados, _, _, _ in
+          MainActor.assumeIsolated {
+            let pedido = dados.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            let caminho = pedido.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
+            let corpo: Data
+            let status: String
+            let tipo: String
+            if caminho == "/" || caminho.hasPrefix("/?") || caminho.hasPrefix("/index") {
+                corpo = Self.pagina
+                status = "200 OK"
+                tipo = "text/html; charset=utf-8"
+            } else {
+                corpo = Data("Não encontrado".utf8)
+                status = "404 Not Found"
+                tipo = "text/plain; charset=utf-8"
+            }
+            let cabecalho = "HTTP/1.1 \(status)\r\nContent-Type: \(tipo)\r\nContent-Length: \(corpo.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+            c.send(content: Data(cabecalho.utf8) + corpo, completion: .contentProcessed { _ in c.cancel() })
+          }
+        }
+    }
+
+    static let pagina: Data = {
+        guard let url = Bundle.main.url(forResource: "receptor", withExtension: "html"),
+              let d = try? Data(contentsOf: url) else { return Data("DeskOS".utf8) }
+        return d
+    }()
+
+    // MARK: WebSocket
+
+    private func novoCliente(_ c: NWConnection) {
+        let cliente = Cliente(conexao: c)
+        let id = ObjectIdentifier(cliente)
+        clientes[id] = cliente
+        c.stateUpdateHandler = { estado in
+            switch estado {
+            case .failed, .cancelled:
+                MainActor.assumeIsolated { Transmissao.shared.saiu(id) }
+            default: break
+            }
+        }
+        c.start(queue: .main)
+        cliente.envia(texto: ["t": "info", "w": Self.largura, "h": Self.altura])
+        recebe(cliente, id)
+    }
+
+    private func recebe(_ cliente: Cliente, _ id: ObjectIdentifier) {
+        cliente.conexao.receiveMessage { dados, contexto, _, erro in
+            MainActor.assumeIsolated {
+                let t = Transmissao.shared
+                guard erro == nil else { cliente.conexao.cancel(); return }
+                let meta = contexto?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+                if meta?.opcode == .close { cliente.conexao.cancel(); return }
+                if meta?.opcode == .text, let dados,
+                   let obj = try? JSONSerialization.jsonObject(with: dados) as? [String: Any] {
+                    t.mensagem(obj, de: cliente)
+                }
+                if t.clientes[id] != nil { t.recebe(cliente, id) }
+            }
+        }
+    }
+
+    private func mensagem(_ m: [String: Any], de c: Cliente) {
+        switch m["t"] as? String {
+        case "ola":
+            guard (m["codigo"] as? String) == codigo else {
+                c.tentativas += 1
+                c.envia(texto: ["t": "erro", "m": "Código errado. Confira o código no iPhone."])
+                if c.tentativas >= 5 { c.conexao.cancel() }
+                Haptica.erro()
+                return
+            }
+            c.ok = true
+            c.jpeg = (m["modo"] as? String) == "jpeg"
+            c.precisaChave = true
+            c.envia(texto: ["t": "ok"])
+            if !c.jpeg, let config = codificador?.config { c.envia(pacote: Self.pacote(1, Self.agoraMs(), config)) }
+            codificador?.pedeChave()
+            atualizaConectados()
+        case "p":
+            c.envia(texto: ["t": "p", "a": m["a"] ?? 0, "s": Self.agoraMs()])
+        case "chave":
+            c.precisaChave = true
+            codificador?.pedeChave()
+        default:
+            break
+        }
+    }
+
+    private func saiu(_ id: ObjectIdentifier) {
+        guard clientes.removeValue(forKey: id) != nil else { return }
+        atualizaConectados()
+    }
+
+    private func atualizaConectados() {
+        let n = clientes.values.filter(\.ok).count
+        conectados = n
+        if n > 0 && janela == nil { comecaCaptura() }
+        if n == 0 && janela != nil { paraCaptura() }
+    }
+
+    // MARK: captura
+
+    private func comecaCaptura() {
+        guard let cena = Mesa.shared.cenaTelefone else { return }
+        Mesa.shared.conectaVirtual("Navegador · \(Self.largura)×\(Self.altura)")
+        let j = UIWindow(windowScene: cena)
+        j.frame = CGRect(x: 0, y: 0, width: Self.largura, height: Self.altura)
+        j.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue - 1)
+        j.isUserInteractionEnabled = false
+        let raiz = UIHostingController(rootView: RaizExterna())
+        raiz.view.backgroundColor = .black
+        j.rootViewController = raiz
+        j.isHidden = false
+        janela = j
+        // a janela principal (o trackpad) fica por cima
+        cena.windows.first { $0 !== j && $0.windowLevel == .normal }?.makeKeyAndVisible()
+
+        let atributos: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: Self.largura,
+            kCVPixelBufferHeightKey as String: Self.altura,
+            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+        ]
+        var novoPool: CVPixelBufferPool?
+        CVPixelBufferPoolCreate(nil, nil, atributos as CFDictionary, &novoPool)
+        pool = novoPool
+        codificador = Codificador(largura: Self.largura, altura: Self.altura) { tipo, tempo, dados in
+            Task { @MainActor in Transmissao.shared.saida(tipo, tempo, dados) }
+        }
+        let r = Relogio { Transmissao.shared.quadro() }
+        r.comeca()
+        relogio = r
+    }
+
+    private func paraCaptura() {
+        relogio?.para(); relogio = nil
+        codificador?.encerra(); codificador = nil
+        pool = nil
+        janela?.isHidden = true
+        janela = nil
+        fps = 0
+        if Mesa.shared.telaVirtual { Mesa.shared.desconecta() }
+    }
+
+    private func quadro() {
+        guard let janela, let pool else { return }
+        let querH264 = clientes.values.contains { $0.ok && !$0.jpeg }
+        let querJPEG = clientes.values.contains { $0.ok && $0.jpeg }
+        guard querH264 || querJPEG else { return }
+        var pb: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)
+        guard let pb else { return }
+        let tempo = Self.agoraMs()
+        CVPixelBufferLockBaseAddress(pb, [])
+        let w = Self.largura, h = Self.altura
+        guard let ctx = CGContext(data: CVPixelBufferGetBaseAddress(pb), width: w, height: h, bitsPerComponent: 8,
+                                  bytesPerRow: CVPixelBufferGetBytesPerRow(pb), space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else {
+            CVPixelBufferUnlockBaseAddress(pb, [])
+            return
+        }
+        ctx.translateBy(x: 0, y: CGFloat(h))
+        ctx.scaleBy(x: 1, y: -1)
+        UIGraphicsPushContext(ctx)
+        janela.drawHierarchy(in: CGRect(x: 0, y: 0, width: w, height: h), afterScreenUpdates: false)
+        UIGraphicsPopContext()
+        let imagem = (querJPEG && !fazendoJPEG && contador % 2 == 0) ? ctx.makeImage() : nil
+        if ProcessInfo.processInfo.environment["DESK_TESTE"] != nil, contador == 45 {
+            Self.guardaFotoTeste(ctx)
+        }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+        contador += 1
+
+        if querH264 { codificador?.codifica(pb, tempo: tempo) }
+        if let imagem {
+            fazendoJPEG = true
+            filaJPEG.async {
+                let d = UIImage(cgImage: imagem).jpegData(compressionQuality: 0.6)
+                Task { @MainActor in
+                    let t = Transmissao.shared
+                    t.fazendoJPEG = false
+                    if let d { t.saida(4, tempo, d) }
+                }
+            }
+        }
+        quadrosSeg += 1
+        let agora = CACurrentMediaTime()
+        if agora - inicioSeg >= 1 {
+            fps = Int((Double(quadrosSeg) / (agora - inicioSeg)).rounded())
+            quadrosSeg = 0
+            inicioSeg = agora
+        }
+    }
+
+    private func saida(_ tipo: UInt8, _ tempo: Double, _ dados: Data) {
+        let p = Self.pacote(tipo, tempo, dados)
+        for c in clientes.values where c.ok {
+            if tipo == 4 {
+                if c.jpeg && c.pendentes < 3 { c.envia(pacote: p) }
+                continue
+            }
+            guard !c.jpeg else { continue }
+            if tipo == 1 { c.envia(pacote: p); continue }
+            if c.precisaChave && tipo != 2 { continue }
+            // rede lenta: larga quadros até o próximo quadro-chave em vez de acumular atraso
+            if c.pendentes > 8 && tipo == 3 {
+                c.precisaChave = true
+                codificador?.pedeChave()
+                continue
+            }
+            if tipo == 2 { c.precisaChave = false }
+            c.envia(pacote: p)
+        }
+    }
+
+    // MARK: ajudantes
+
+    static func agoraMs() -> Double { CACurrentMediaTime() * 1000 }
+
+    static func pacote(_ tipo: UInt8, _ tempo: Double, _ dados: Data) -> Data {
+        var d = Data(capacity: 9 + dados.count)
+        d.append(tipo)
+        var t = tempo.bitPattern.bigEndian
+        withUnsafeBytes(of: &t) { d.append(contentsOf: $0) }
+        d.append(dados)
+        return d
+    }
+
+    /// IPv4 do Wi‑Fi (en0).
+    static func ipWiFi() -> String? {
+        var lista: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&lista) == 0, let primeiro = lista else { return nil }
+        defer { freeifaddrs(lista) }
+        var achado: String?
+        for p in sequence(first: primeiro, next: { $0.pointee.ifa_next }) {
+            let i = p.pointee
+            guard let a = i.ifa_addr, a.pointee.sa_family == UInt8(AF_INET) else { continue }
+            let nome = String(cString: i.ifa_name)
+            guard nome == "en0" || (achado == nil && nome.hasPrefix("en")) else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(a, socklen_t(a.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                achado = String(cString: host)
+                if nome == "en0" { break }
+            }
+        }
+        return achado
+    }
+
+    static func qr(_ texto: String) -> UIImage? {
+        guard let f = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+        f.setValue(Data(texto.utf8), forKey: "inputMessage")
+        f.setValue("M", forKey: "inputCorrectionLevel")
+        guard let img = f.outputImage?.transformed(by: CGAffineTransform(scaleX: 12, y: 12)),
+              let cg = CIContext().createCGImage(img, from: img.extent) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+
+    private static func guardaFotoTeste(_ ctx: CGContext) {
+        guard let img = ctx.makeImage(), let d = UIImage(cgImage: img).pngData() else { return }
+        let pasta = URL(fileURLWithPath: "/tmp/deskos-fotos")
+        try? FileManager.default.createDirectory(at: pasta, withIntermediateDirectories: true)
+        try? d.write(to: pasta.appendingPathComponent("18-quadro-transmitido.png"))
+    }
+}
+
+/// Um navegador conectado.
+@MainActor
+final class Cliente {
+    let conexao: NWConnection
+    var ok = false
+    var jpeg = false
+    var precisaChave = true
+    var tentativas = 0
+    var pendentes = 0
+
+    init(conexao: NWConnection) { self.conexao = conexao }
+
+    func envia(texto obj: [String: Any]) {
+        guard let d = try? JSONSerialization.data(withJSONObject: obj) else { return }
+        manda(d, .text)
+    }
+
+    func envia(pacote d: Data) { manda(d, .binary) }
+
+    private func manda(_ d: Data, _ op: NWProtocolWebSocket.Opcode) {
+        let meta = NWProtocolWebSocket.Metadata(opcode: op)
+        let contexto = NWConnection.ContentContext(identifier: "deskos", metadata: [meta])
+        pendentes += 1
+        conexao.send(content: d, contentContext: contexto, isComplete: true, completion: .contentProcessed { [weak self] _ in
+            MainActor.assumeIsolated { self?.pendentes -= 1 }
+        })
+    }
+}
+
+/// Bate 30 vezes por segundo.
+final class Relogio: NSObject {
+    private var link: CADisplayLink?
+    private let acao: @MainActor () -> Void
+
+    init(_ acao: @escaping @MainActor () -> Void) { self.acao = acao }
+
+    func comeca() {
+        let l = CADisplayLink(target: self, selector: #selector(Relogio.bate))
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 30, preferred: 30)
+        l.add(to: .main, forMode: .common)
+        link = l
+    }
+
+    func para() { link?.invalidate(); link = nil }
+
+    @objc private func bate() { MainActor.assumeIsolated { acao() } }
+}
+
+/// H.264 em tempo real pelo VideoToolbox. Entrega avcC (tipo 1) quando muda e os quadros em AVCC.
+final class Codificador: @unchecked Sendable {
+    private var sessao: VTCompressionSession?
+    private let saida: (UInt8, Double, Data) -> Void
+    private let trava = NSLock()
+    private var _config: Data?
+    private var _chave = true
+
+    var config: Data? { trava.lock(); defer { trava.unlock() }; return _config }
+
+    init(largura: Int, altura: Int, saida: @escaping (UInt8, Double, Data) -> Void) {
+        self.saida = saida
+        let especificacao: [String: Any] = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl as String: true]
+        var s: VTCompressionSession?
+        VTCompressionSessionCreate(allocator: nil, width: Int32(largura), height: Int32(altura), codecType: kCMVideoCodecType_H264,
+                                   encoderSpecification: especificacao as CFDictionary, imageBufferAttributes: nil,
+                                   compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &s)
+        guard let s else { return }
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_Main_AutoLevel)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: 120 as CFNumber)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: 30 as CFNumber)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: 8_000_000 as CFNumber)
+        VTCompressionSessionPrepareToEncodeFrames(s)
+        sessao = s
+    }
+
+    func pedeChave() { trava.lock(); _chave = true; trava.unlock() }
+
+    func codifica(_ pb: CVPixelBuffer, tempo: Double) {
+        guard let sessao else { return }
+        trava.lock(); let chave = _chave; _chave = false; trava.unlock()
+        let pts = CMTime(value: CMTimeValue(tempo * 1000), timescale: 1_000_000)
+        let props: CFDictionary? = chave ? [kVTEncodeFrameOptionKey_ForceKeyFrame as String: true] as CFDictionary : nil
+        VTCompressionSessionEncodeFrame(sessao, imageBuffer: pb, presentationTimeStamp: pts, duration: .invalid,
+                                        frameProperties: props, infoFlagsOut: nil) { [weak self] status, _, amostra in
+            guard status == noErr, let amostra, let self else { return }
+            self.entrega(amostra, tempo: tempo)
+        }
+    }
+
+    private func entrega(_ amostra: CMSampleBuffer, tempo: Double) {
+        var chave = true
+        if let anexos = CMSampleBufferGetSampleAttachmentsArray(amostra, createIfNecessary: false) as? [[String: Any]],
+           let primeiro = anexos.first, primeiro[kCMSampleAttachmentKey_NotSync as String] as? Bool == true {
+            chave = false
+        }
+        if chave, let formato = CMSampleBufferGetFormatDescription(amostra), let avcc = Self.avcC(formato) {
+            trava.lock()
+            let mudou = avcc != _config
+            _config = avcc
+            trava.unlock()
+            if mudou { saida(1, tempo, avcc) }
+        }
+        guard let bloco = CMSampleBufferGetDataBuffer(amostra) else { return }
+        var tamanho = 0
+        var ponteiro: UnsafeMutablePointer<CChar>?
+        guard CMBlockBufferGetDataPointer(bloco, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &tamanho, dataPointerOut: &ponteiro) == noErr,
+              let ponteiro else { return }
+        saida(chave ? 2 : 3, tempo, Data(bytes: ponteiro, count: tamanho))
+    }
+
+    /// Monta o registro avcC a partir do SPS e do PPS.
+    private static func avcC(_ f: CMFormatDescription) -> Data? {
+        var conjuntos: [Data] = []
+        var total = 0
+        CMVideoFormatDescriptionGetH264ParameterSetAtIndex(f, parameterSetIndex: 0, parameterSetPointerOut: nil, parameterSetSizeOut: nil,
+                                                           parameterSetCountOut: &total, nalUnitHeaderLengthOut: nil)
+        for i in 0..<total {
+            var p: UnsafePointer<UInt8>?
+            var n = 0
+            if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(f, parameterSetIndex: i, parameterSetPointerOut: &p, parameterSetSizeOut: &n,
+                                                                  parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil) == noErr, let p {
+                conjuntos.append(Data(bytes: p, count: n))
+            }
+        }
+        guard conjuntos.count >= 2 else { return nil }
+        let sps = conjuntos[0], pps = conjuntos[1]
+        guard sps.count >= 4 else { return nil }
+        var d = Data([1, sps[1], sps[2], sps[3], 0xFF, 0xE1])
+        d.append(contentsOf: [UInt8(sps.count >> 8), UInt8(sps.count & 0xFF)])
+        d.append(sps)
+        d.append(1)
+        d.append(contentsOf: [UInt8(pps.count >> 8), UInt8(pps.count & 0xFF)])
+        d.append(pps)
+        return d
+    }
+
+    func encerra() {
+        if let sessao {
+            VTCompressionSessionCompleteFrames(sessao, untilPresentationTimeStamp: .invalid)
+            VTCompressionSessionInvalidate(sessao)
+        }
+        sessao = nil
+    }
+}

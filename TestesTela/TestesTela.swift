@@ -137,4 +137,93 @@ final class TestesTela: XCTestCase {
             app.terminate()
         }
     }
+
+    // MARK: transmissão sem fio: o teste faz o papel do navegador
+
+    func test6SemFio() {
+        let app = abre(["DESK_TRANSMITE": "1", "DESK_CODIGO": "1234", "DESK_INICIO": "1"], deitado: false)
+        sleep(4)
+        foto("19-sem-fio-inicio")
+        XCTAssertTrue(elemento(app, "codigo-transmissao").waitForExistence(timeout: 5))
+
+        let pagina = roda {
+            String(decoding: try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:8080/")!).0, as: UTF8.self)
+        }
+        print("TELA página:", pagina.map { "\($0.count) bytes, receptor=\($0.contains("ViaMSE"))" } ?? "nada")
+        XCTAssertTrue(pagina?.contains("ViaMSE") == true)
+
+        let errado = roda {
+            let t = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:8081")!)
+            t.resume()
+            try await t.send(.string(#"{"t":"ola","codigo":"9999","modo":"h264"}"#))
+            var resposta = ""
+            for _ in 0..<3 {
+                if case .string(let s) = try await t.receive(), s.contains("erro") { resposta = s; break }
+            }
+            t.cancel(with: .goingAway, reason: nil)
+            return resposta
+        }
+        print("TELA código errado:", errado ?? "nada")
+        XCTAssertTrue(errado?.contains("erro") == true)
+
+        let e = expectation(description: "h264")
+        let caixa = Caixa<String>()
+        Task.detached {
+            caixa.valor = try? await Self.cliente(modo: "h264", segundos: 8)
+            e.fulfill()
+        }
+        sleep(5)
+        foto("20-sem-fio-controle")
+        wait(for: [e], timeout: 40)
+        print("TELA h264:", caixa.valor ?? "nada")
+        XCTAssertTrue(caixa.valor?.contains("chave=") == true && caixa.valor?.contains("config=1") == true)
+
+        let jpeg = roda(40) { try await Self.cliente(modo: "jpeg", segundos: 4) }
+        print("TELA jpeg:", jpeg ?? "nada")
+    }
+
+    /// Conecta como navegador, conta os pacotes por tipo e guarda um JPEG.
+    nonisolated static func cliente(modo: String, segundos: Double) async throws -> String {
+        let t = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:8081")!)
+        t.resume()
+        try await t.send(.string("{\"t\":\"ola\",\"codigo\":\"1234\",\"modo\":\"\(modo)\"}"))
+        var tipos: [UInt8: Int] = [:]
+        var bytes = 0
+        var entrou = false
+        let inicio = Date()
+        while Date().timeIntervalSince(inicio) < segundos {
+            switch try await t.receive() {
+            case .string(let s):
+                if s.contains("\"ok\"") { entrou = true }
+            case .data(let d):
+                guard let tipo = d.first else { continue }
+                tipos[tipo, default: 0] += 1
+                bytes += d.count
+                if tipo == 4, tipos[4] == 3 {
+                    try? d.dropFirst(9).write(to: URL(fileURLWithPath: "/tmp/deskos-fotos/18b-quadro-jpeg.jpg"))
+                }
+            @unknown default:
+                break
+            }
+        }
+        t.cancel(with: .goingAway, reason: nil)
+        let tempo = Date().timeIntervalSince(inicio)
+        let quadros = (tipos[2] ?? 0) + (tipos[3] ?? 0) + (tipos[4] ?? 0)
+        return "entrou=\(entrou) config=\(tipos[1] ?? 0) chave=\(tipos[2] ?? 0) quadros=\(quadros) fps=\(Int(Double(quadros) / tempo)) kbps=\(Int(Double(bytes) * 8 / 1000 / tempo))"
+    }
+
+    func roda<T>(_ segundos: Double = 20, _ f: @escaping @Sendable () async throws -> T) -> T? {
+        let caixa = Caixa<T>()
+        let e = expectation(description: "rede")
+        Task.detached {
+            caixa.valor = try? await f()
+            e.fulfill()
+        }
+        wait(for: [e], timeout: segundos)
+        return caixa.valor
+    }
+}
+
+final class Caixa<T>: @unchecked Sendable {
+    var valor: T?
 }
