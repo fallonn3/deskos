@@ -121,8 +121,12 @@ final class Mesa {
 
     // MARK: cursor
     var cursor = CGPoint(x: 300, y: 200)
-    var formaCursor: FormaCursor = .seta
-    var pressionado = false
+    var formaCursor: FormaCursor = .seta {
+        didSet { if telaVirtual && formaCursor != oldValue { Transmissao.shared.cursorMudou() } }
+    }
+    var pressionado = false {
+        didSet { if telaVirtual && pressionado != oldValue { Transmissao.shared.cursorMudou() } }
+    }
     var hover: String?
 
     // MARK: ajustes guardados
@@ -510,6 +514,7 @@ final class Mesa {
                          y: min(max(0, cursor.y + d.height), tamanho.height - 2))
         passa(cursor)
         if sessao != nil { move(cursor) }
+        if telaVirtual { Transmissao.shared.cursorMudou() }
     }
 
     func tocouWeb(janela id: UUID?) {

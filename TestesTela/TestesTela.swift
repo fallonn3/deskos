@@ -181,7 +181,7 @@ final class TestesTela: XCTestCase {
         let jpeg = roda(40) { try await Self.cliente(modo: "jpeg", segundos: 4) }
         print("TELA jpeg:", jpeg ?? "nada")
         let notas = (try? String(contentsOfFile: "/tmp/deskos-fotos/codificador.txt", encoding: .utf8)) ?? "sem notas"
-        for l in notas.split(separator: "\n").prefix(8) { print("TELA codificador:", l) }
+        for l in notas.split(separator: "\n").prefix(14) { print("TELA codificador:", l) }
     }
 
     /// Conecta como navegador, conta os pacotes por tipo e guarda um JPEG.

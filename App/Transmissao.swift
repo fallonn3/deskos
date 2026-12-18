@@ -18,7 +18,8 @@ import VideoToolbox
 final class Transmissao {
     static let shared = Transmissao()
     static let portaHTTP: UInt16 = 8080
-    static let largura = 1920, altura = 1080
+    /// 720p: metade dos pixels de 1080p, letras maiores na TV e captura bem mais rápida.
+    static let largura = 1280, altura = 720
 
     var ativa = false
     var codigo = "0000"
@@ -37,6 +38,10 @@ final class Transmissao {
     @ObservationIgnored private var contador = 0
     @ObservationIgnored private var quadrosSeg = 0
     @ObservationIgnored private var inicioSeg = CACurrentMediaTime()
+    /// A captura roda na linha principal: depois de cada quadro, descansa pelo menos o mesmo tempo,
+    /// para o trackpad e o resto do app nunca ficarem esperando.
+    @ObservationIgnored private var liberaEm: CFTimeInterval = 0
+    @ObservationIgnored private var somaCaptura: Double = 0
     @ObservationIgnored private let filaJPEG = DispatchQueue(label: "deskos.jpeg", qos: .userInitiated)
     @ObservationIgnored private var fazendoJPEG = false
 
@@ -192,6 +197,7 @@ final class Transmissao {
             c.jpeg = (m["modo"] as? String) == "jpeg"
             c.precisaChave = true
             c.envia(texto: ["t": "ok"])
+            c.envia(texto: Self.estadoCursor())
             if !c.jpeg, let config = codificador?.config { c.envia(pacote: Self.pacote(1, Self.agoraMs(), config)) }
             codificador?.pedeChave()
             atualizaConectados()
@@ -226,7 +232,7 @@ final class Transmissao {
         j.frame = CGRect(x: 0, y: 0, width: Self.largura, height: Self.altura)
         j.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue - 1)
         j.isUserInteractionEnabled = false
-        let raiz = UIHostingController(rootView: RaizExterna())
+        let raiz = UIHostingController(rootView: RaizExterna(transmitida: true))
         raiz.view.backgroundColor = .black
         j.rootViewController = raiz
         j.isHidden = false
@@ -262,8 +268,29 @@ final class Transmissao {
         if Mesa.shared.telaVirtual { Mesa.shared.desconecta() }
     }
 
+    /// O cursor vai à parte, em texto: o navegador desenha na hora, sem esperar o próximo quadro de vídeo.
+    func cursorMudou() {
+        guard ativa else { return }
+        let m = Self.estadoCursor()
+        for c in clientes.values where c.ok { c.envia(texto: m) }
+    }
+
+    private static func estadoCursor() -> [String: Any] {
+        let m = Mesa.shared
+        let w = max(m.tamanho.width, 1), h = max(m.tamanho.height, 1)
+        let forma: String
+        switch m.formaCursor {
+        case .seta: forma = "seta"
+        case .texto: forma = "texto"
+        case .redimensiona: forma = "redimensiona"
+        }
+        return ["t": "c", "x": Double(m.cursor.x / w), "y": Double(m.cursor.y / h), "f": forma, "p": m.pressionado]
+    }
+
     private func quadro() {
         guard let janela, let pool else { return }
+        let inicio = CACurrentMediaTime()
+        guard inicio >= liberaEm else { return }
         let querH264 = clientes.values.contains { $0.ok && !$0.jpeg }
         let querJPEG = clientes.values.contains { $0.ok && $0.jpeg }
         guard querH264 || querJPEG else { return }
@@ -290,6 +317,13 @@ final class Transmissao {
         }
         CVPixelBufferUnlockBaseAddress(pb, [])
         contador += 1
+        let gasto = CACurrentMediaTime() - inicio
+        liberaEm = CACurrentMediaTime() + gasto
+        somaCaptura += gasto
+        if contador % 30 == 0 {
+            Codificador.anota("captura: \(Int(somaCaptura / 30 * 1000)) ms por quadro, \(fps) fps")
+            somaCaptura = 0
+        }
 
         if querH264 { codificador?.codifica(pb, tempo: tempo) }
         if let imagem {
@@ -461,7 +495,7 @@ final class Codificador: @unchecked Sendable {
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: 120 as CFNumber)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: 30 as CFNumber)
-        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: 8_000_000 as CFNumber)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: 5_000_000 as CFNumber)
         VTCompressionSessionPrepareToEncodeFrames(s)
         sessao = s
     }

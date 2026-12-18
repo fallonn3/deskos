@@ -32,6 +32,9 @@
   #estado.erro { color: #ff9b9b; }
   #tela { position: fixed; inset: 0; display: none; background: #000; cursor: none; }
   #tela video, #tela canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  #cursor { position: fixed; left: 0; top: 0; width: 0; height: 0; display: none; z-index: 2; pointer-events: none; will-change: transform; }
+  #cursor svg { position: absolute; transform-origin: 0 0; transition: transform .12s; filter: drop-shadow(0 1.5px 2px rgba(0,0,0,.35)); }
+  #cursor.apertado svg { transform: scale(.86); }
   #info { position: fixed; top: 10px; right: 10px; padding: 7px 11px; border-radius: 12px; display: none; cursor: pointer; z-index: 3;
     font: 600 12px/1.35 ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: #fff;
     background: rgba(20,20,28,.55); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid rgba(255,255,255,.2); }
@@ -58,17 +61,18 @@
   </div>
 </div>
 <div id="tela"></div>
+<div id="cursor"></div>
 <div id="info" title="Clique para esconder (tecla I)"></div>
 <div id="aviso"></div>
 <script>
 "use strict";
 // Protocolo (iPhone → navegador), binário: [u8 tipo][f64 tempo em ms no relógio do iPhone][dados]
 //   1 = configuração H.264 (avcC), 2 = quadro-chave (AVCC), 3 = quadro (AVCC), 4 = JPEG
-// Texto (JSON): {t:"info",w,h} {t:"ok"} {t:"erro",m} {t:"p",a,s}
+// Texto (JSON): {t:"info",w,h} {t:"ok"} {t:"erro",m} {t:"p",a,s} {t:"c",x,y,f,p} (cursor de 0 a 1)
 // Navegador → iPhone (JSON): {t:"ola",codigo,modo:"h264"|"jpeg"} {t:"p",a} {t:"chave"}
 const $ = s => document.querySelector(s);
 const caixas = [...document.querySelectorAll(".digitos input")];
-const estado = $("#estado"), tela = $("#tela"), info = $("#info"), aviso = $("#aviso");
+const estado = $("#estado"), tela = $("#tela"), info = $("#info"), aviso = $("#aviso"), cursor = $("#cursor");
 const params = new URLSearchParams(location.search);
 const portaWS = params.get("ws") || (Number(location.port || 80) + 1);
 const urlWS = `ws://${location.hostname}:${portaWS}`;
@@ -111,6 +115,7 @@ function conecta() {
   ws.onmessage = e => typeof e.data === "string" ? texto(JSON.parse(e.data)) : binario(e.data);
   ws.onclose = () => {
     if (pareado) mostraAviso("Conexão perdida. Tentando de novo…");
+    cursor.style.display = "none";
     pareado = false;
     setTimeout(conecta, 1200);
   };
@@ -132,6 +137,8 @@ function texto(m) {
   } else if (m.t === "erro") {
     sessionStorage.removeItem("deskos-codigo"); codigo = "";
     mostraEstado(m.m || "Código errado", true); limpaCaixas();
+  } else if (m.t === "c") {
+    mostraCursor(m);
   } else if (m.t === "p") {
     const agora = performance.now();
     const rtt = agora - m.a;
@@ -139,6 +146,27 @@ function texto(m) {
     offset = temOffset ? offset * 0.8 + novo * 0.2 : novo; temOffset = true;
   }
 }
+// ---------- cursor: desenhado aqui, chega antes do vídeo ----------
+const FORMAS = {
+  seta: '<svg width="26" height="26" viewBox="0 0 26 26" style="left:-3px;top:-2px"><path d="M4 2.5v18.2l4.6-4.4 3 6.9 3.1-1.3-3-6.8h6.4z" fill="#111" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>',
+  texto: '<svg width="14" height="24" viewBox="0 0 14 24" style="left:-7px;top:-12px"><path d="M3 2h8M7 2v20M3 22h8" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round"/><path d="M3 2h8M7 2v20M3 22h8" fill="none" stroke="#111" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  redimensiona: '<svg width="24" height="24" viewBox="0 0 24 24" style="left:-12px;top:-12px"><path d="M5 5l14 14M5 5v6M5 5h6M19 19v-6M19 19h-6" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 5l14 14M5 5v6M5 5h6M19 19v-6M19 19h-6" fill="none" stroke="#111" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+};
+let formaAtual = "", ultimoCursor = null;
+function mostraCursor(m) {
+  ultimoCursor = m;
+  if (m.f !== formaAtual) { formaAtual = m.f; cursor.innerHTML = FORMAS[m.f] || FORMAS.seta; }
+  cursor.classList.toggle("apertado", !!m.p);
+  // mesma conta do object-fit: contain do vídeo
+  const W = innerWidth, H = innerHeight, proporcao = largura / altura;
+  const w = W / H > proporcao ? H * proporcao : W, h = w / proporcao;
+  const x = (W - w) / 2 + m.x * w, y = (H - h) / 2 + m.y * h;
+  const escala = Math.max(0.8, Math.min(1.6, h / 720));
+  cursor.style.transform = `translate(${x}px, ${y}px) scale(${escala})`;
+  cursor.style.display = pareado ? "block" : "none";
+}
+addEventListener("resize", () => ultimoCursor && mostraCursor(ultimoCursor));
+
 function sincroniza() { if (pareado) { envia({ t: "p", a: performance.now() }); setTimeout(sincroniza, 1000); } }
 function mostraAviso(t) { aviso.textContent = t; aviso.style.display = "block"; }
 function esconde(el) { el.style.display = "none"; }

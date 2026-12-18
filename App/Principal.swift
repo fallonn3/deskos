@@ -115,7 +115,11 @@ struct RaizTelefone: View {
 }
 
 struct RaizExterna: View {
+    /// true na mesa que vai para o navegador: vidro sem desfoque e cursor desenhado no navegador.
+    var transmitida = false
+
     var body: some View {
         AreaDeTrabalho()
+            .environment(\.mesaTransmitida, transmitida)
     }
 }

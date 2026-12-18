@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct AreaDeTrabalho: View {
+    @Environment(\.mesaTransmitida) private var transmitida
     let mesa = Mesa.shared
 
     var body: some View {
@@ -25,7 +26,7 @@ struct AreaDeTrabalho: View {
                         .transition(.scale(scale: 0.96).combined(with: .opacity))
                 }
                 Avisos()
-                if mesa.modo == .cursor {
+                if mesa.modo == .cursor && !transmitida {
                     Cursor()
                 }
             }
