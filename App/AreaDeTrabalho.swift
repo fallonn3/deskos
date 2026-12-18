@@ -142,8 +142,7 @@ struct BarraDeMenus: View {
         .padding(.leading, mesa.recuoEsquerdo + 8)
         .padding(.trailing, mesa.recuoDireito + 12)
         .frame(width: mesa.tamanho.width, height: Metrica.barra)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .bottom) { Rectangle().fill(Color.black.opacity(0.1)).frame(height: 0.5) }
+        .vidro(Rectangle())
         .alvo("barra", nivel: 50, mantemFoco: true)
     }
 }
@@ -236,13 +235,9 @@ struct Dock: View {
             .padding(.top, 7)
             .padding(.bottom, 4)
             .background(alignment: .bottom) {
-                RoundedRectangle(cornerRadius: tam * 0.36, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: tam * 0.36, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.7)
-                    }
+                Color.clear
                     .frame(height: tam + 18)
+                    .vidro(RoundedRectangle(cornerRadius: tam * 0.42, style: .continuous))
                     .shadow(color: .black.opacity(0.2), radius: 18, y: 6)
             }
             .padding(.bottom, 5)
@@ -271,7 +266,7 @@ struct IconeDock: View {
                     .font(.system(size: 12, weight: .medium))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
-                    .background(.regularMaterial, in: Capsule())
+                    .vidro(Capsule(), grosso: true)
                     .fixedSize()
                     .offset(y: -32)
                     .transition(.opacity)
@@ -423,9 +418,8 @@ struct PainelMenu: View {
         }
         .padding(5)
         .frame(minWidth: 230, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.6) }
-        .shadow(color: .black.opacity(0.28), radius: 22, y: 10)
+        .vidro(RoundedRectangle(cornerRadius: 14, style: .continuous), grosso: true)
+        .shadow(color: .black.opacity(0.22), radius: 22, y: 10)
     }
 }
 
@@ -495,8 +489,7 @@ struct PainelBusca: View {
                 }
             }
             .frame(width: min(620, mesa.tamanho.width * 0.8))
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.6) }
+            .vidro(RoundedRectangle(cornerRadius: 22, style: .continuous), grosso: true)
             .shadow(color: .black.opacity(0.3), radius: 40, y: 18)
             .alvo("busca-painel", nivel: 205, cursor: .texto, campo: true, toque: { mesa.foco = .busca })
             .padding(.top, mesa.modo == .cursor ? mesa.tamanho.height * 0.18 : Metrica.barra + 10)
@@ -570,8 +563,7 @@ struct CartaoAviso: View {
         }
         .padding(11)
         .frame(width: 320, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.6) }
+        .vidro(RoundedRectangle(cornerRadius: 20, style: .continuous), grosso: true)
         .shadow(color: .black.opacity(0.22), radius: 18, y: 8)
         .alvo("aviso-\(aviso.id)", nivel: 150, mantemFoco: true, toque: {
             withAnimation(.easeOut(duration: 0.25)) { mesa.avisos.removeAll { $0.id == aviso.id } }

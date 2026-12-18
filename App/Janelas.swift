@@ -14,9 +14,9 @@ struct VistaJanela: View {
         let forma = RoundedRectangle(cornerRadius: raio, style: .continuous)
         ConteudoJanela(janela: janela, ativa: ativa)
             .frame(width: max(q.width, 1), height: max(q.height, 1))
-            .background(Color(uiColor: .systemBackground))
             .clipShape(forma)
-            .overlay { forma.strokeBorder(Color.primary.opacity(esquema == .dark ? 0.2 : 0.12), lineWidth: 0.7) }
+            .vidro(forma, tom: Color(uiColor: .systemBackground).opacity(esquema == .dark ? 0.35 : 0.45), grosso: true)
+            .overlay { forma.strokeBorder(Color.primary.opacity(esquema == .dark ? 0.2 : 0.1), lineWidth: 0.7) }
             .overlay(alignment: .bottomTrailing) {
                 if janela.app.tamanhoFixo == nil && !janela.maximizada && !cheia {
                     AlcaRedimensionar(janela: janela)
@@ -129,7 +129,6 @@ struct BarraTitulo<Extra: View>: View {
         }
         .frame(height: 40)
         .frame(maxWidth: .infinity)
-        .background(.bar)
         .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.1)).frame(height: 0.5) }
         .alvo("\(janela.id)-titulo", janela: janela.id, nivel: 20, mantemFoco: true,
               duplo: { mesa.zoom(janela) }, arrasto: mesa.arrastoJanela(janela))
@@ -212,7 +211,6 @@ struct BarraNavegador: View {
         .padding(.horizontal, 10)
         .frame(height: 46)
         .frame(maxWidth: .infinity)
-        .background(.bar)
         .alvo("\(janela.id)-titulo", janela: janela.id, nivel: 20, mantemFoco: true,
               duplo: { mesa.zoom(janela) }, arrasto: mesa.arrastoJanela(janela))
     }
@@ -445,7 +443,6 @@ struct VistaArquivos: View {
             }
             .frame(width: 176)
             .frame(maxHeight: .infinity)
-            .background(Color(uiColor: .secondarySystemBackground))
             Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 0.5)
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
@@ -486,6 +483,7 @@ struct VistaArquivos: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 24)
             }
+            .background(Color(uiColor: .systemBackground))
         }
         .onChange(of: mesa.versaoArquivos) { exp.recarrega() }
     }
@@ -594,7 +592,6 @@ struct VistaNotas: View {
                 }
             }
             .frame(width: 214)
-            .background(Color(uiColor: .secondarySystemBackground))
             Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 0.5)
             VStack(spacing: 0) {
                 HStack(spacing: 6) {

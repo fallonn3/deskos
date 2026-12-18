@@ -15,6 +15,11 @@ struct IconeApp: View {
             // brilho do topo, como vidro
             forma.fill(LinearGradient(colors: [.white.opacity(0.26), .white.opacity(0)], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.5)))
                 .allowsHitTesting(false)
+            // borda interna de vidro: luz que entra pela beirada de cima
+            forma.stroke(.white.opacity(0.5), lineWidth: s * 0.045)
+                .blur(radius: s * 0.012)
+                .mask(LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.35)))
+                .allowsHitTesting(false)
             forma.strokeBorder(LinearGradient(colors: [.white.opacity(0.5), .white.opacity(0.06), .black.opacity(0.12)],
                                               startPoint: .top, endPoint: .bottom),
                                lineWidth: max(0.5, s * 0.012))

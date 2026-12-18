@@ -183,6 +183,7 @@ final class Mesa {
                 telaExterna = "Monitor de teste · 1920×1080"
             }
             if let a = env["DESK_APARENCIA"], let n = Int(a) { aparencia = n }
+            if let f = env["DESK_FUNDO"], let n = Int(f) { fundo = n }
         }
         UIDevice.current.isBatteryMonitoringEnabled = true
         WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "deskos-bloqueio", encodedContentRuleList: Bloqueio.regras) { lista, _ in

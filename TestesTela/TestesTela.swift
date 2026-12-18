@@ -126,4 +126,15 @@ final class TestesTela: XCTestCase {
         sleep(2)
         foto("16-controle-teclado")
     }
+
+    func test5Vidro() {
+        for (aparencia, nome) in [("1", "claro"), ("2", "escuro")] {
+            let app = abre(["DESK_FUNDO": "4", "DESK_APARENCIA": aparencia, "DESK_ABRE": "arquivos,notas"])
+            sleep(3)
+            toca(app, "barra-logo")
+            sleep(1)
+            foto("17-vidro-\(nome)")
+            app.terminate()
+        }
+    }
 }
