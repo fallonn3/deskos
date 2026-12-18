@@ -281,26 +281,6 @@ struct IconeDock: View {
     }
 }
 
-struct IconeApp: View {
-    let app: AppID
-    let tamanho: CGFloat
-
-    var body: some View {
-        let forma = RoundedRectangle(cornerRadius: tamanho * 0.235, style: .continuous)
-        forma
-            .fill(LinearGradient(colors: app.cores, startPoint: .top, endPoint: .bottom))
-            .overlay { forma.strokeBorder(Color.white.opacity(0.2), lineWidth: 0.6) }
-            .overlay {
-                Image(systemName: app.simbolo)
-                    .font(.system(size: tamanho * 0.48, weight: .semibold))
-                    .foregroundStyle(app.corSimbolo)
-                    .shadow(color: .black.opacity(app == .notas ? 0 : 0.15), radius: 1, y: 1)
-            }
-            .frame(width: tamanho, height: tamanho)
-            .shadow(color: .black.opacity(0.22), radius: tamanho * 0.06, y: tamanho * 0.04)
-    }
-}
-
 // MARK: - Marca
 
 /// Monitor com uma janela e a Dock: a marca do DeskOS (mesmo desenho do ícone).
@@ -457,10 +437,17 @@ struct LinhaMenu: View {
         let id = "menu-\(item.id)"
         let sobre = mesa.hover == id && item.ativo
         HStack(spacing: 6) {
-            Image(systemName: "checkmark")
-                .font(.system(size: 11, weight: .bold))
-                .opacity(item.marcado ? 1 : 0)
-                .frame(width: 12)
+            if item.marcado {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .frame(width: 16)
+            } else {
+                Image(systemName: item.simboloMenu ?? "circle")
+                    .font(.system(size: 12, weight: .regular))
+                    .symbolRenderingMode(.hierarchical)
+                    .frame(width: 16)
+                    .opacity(item.simboloMenu == nil ? 0 : 1)
+            }
             Text(item.titulo)
             Spacer(minLength: 28)
             if let atalho = item.atalho {
