@@ -445,9 +445,16 @@ final class Codificador: @unchecked Sendable {
         self.saida = saida
         let especificacao: [String: Any] = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl as String: true]
         var s: VTCompressionSession?
-        VTCompressionSessionCreate(allocator: nil, width: Int32(largura), height: Int32(altura), codecType: kCMVideoCodecType_H264,
+        var st = VTCompressionSessionCreate(allocator: nil, width: Int32(largura), height: Int32(altura), codecType: kCMVideoCodecType_H264,
                                    encoderSpecification: especificacao as CFDictionary, imageBufferAttributes: nil,
                                    compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &s)
+        if s == nil {
+            // o modo de baixa latência pede o codificador de hardware; sem ele, usa o comum
+            st = VTCompressionSessionCreate(allocator: nil, width: Int32(largura), height: Int32(altura), codecType: kCMVideoCodecType_H264,
+                                       encoderSpecification: nil, imageBufferAttributes: nil,
+                                       compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &s)
+        }
+        Self.anota("criar: \(st) sessão=\(s != nil)")
         guard let s else { return }
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_Main_AutoLevel)
@@ -461,6 +468,15 @@ final class Codificador: @unchecked Sendable {
 
     func pedeChave() { trava.lock(); _chave = true; trava.unlock() }
 
+    /// Só nos testes: deixa o estado do codificador ao lado das fotos.
+    static func anota(_ texto: String) {
+        guard ProcessInfo.processInfo.environment["DESK_TESTE"] != nil else { return }
+        let url = URL(fileURLWithPath: "/tmp/deskos-fotos/codificador.txt")
+        let linha = Data((texto + "\n").utf8)
+        if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(linha); try? h.close() }
+        else { try? linha.write(to: url) }
+    }
+
     func codifica(_ pb: CVPixelBuffer, tempo: Double) {
         guard let sessao else { return }
         trava.lock(); let chave = _chave; _chave = false; trava.unlock()
@@ -468,6 +484,7 @@ final class Codificador: @unchecked Sendable {
         let props: CFDictionary? = chave ? [kVTEncodeFrameOptionKey_ForceKeyFrame as String: true] as CFDictionary : nil
         VTCompressionSessionEncodeFrame(sessao, imageBuffer: pb, presentationTimeStamp: pts, duration: .invalid,
                                         frameProperties: props, infoFlagsOut: nil) { [weak self] status, _, amostra in
+            if status != noErr { Self.anota("codificar: \(status)") }
             guard status == noErr, let amostra, let self else { return }
             self.entrega(amostra, tempo: tempo)
         }

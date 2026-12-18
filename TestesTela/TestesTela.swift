@@ -180,6 +180,8 @@ final class TestesTela: XCTestCase {
 
         let jpeg = roda(40) { try await Self.cliente(modo: "jpeg", segundos: 4) }
         print("TELA jpeg:", jpeg ?? "nada")
+        let notas = (try? String(contentsOfFile: "/tmp/deskos-fotos/codificador.txt", encoding: .utf8)) ?? "sem notas"
+        for l in notas.split(separator: "\n").prefix(8) { print("TELA codificador:", l) }
     }
 
     /// Conecta como navegador, conta os pacotes por tipo e guarda um JPEG.
@@ -191,8 +193,13 @@ final class TestesTela: XCTestCase {
         var bytes = 0
         var entrou = false
         let inicio = Date()
+        // fecha sozinho no fim do prazo, mesmo se nada chegar (receive não tem prazo)
+        let prazo = Task { try? await Task.sleep(for: .seconds(segundos)); t.cancel(with: .goingAway, reason: nil) }
+        defer { prazo.cancel() }
         while Date().timeIntervalSince(inicio) < segundos {
-            switch try await t.receive() {
+            let msg: URLSessionWebSocketTask.Message
+            do { msg = try await t.receive() } catch { break }
+            switch msg {
             case .string(let s):
                 if s.contains("\"ok\"") { entrou = true }
             case .data(let d):
