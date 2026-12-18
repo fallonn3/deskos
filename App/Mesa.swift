@@ -139,6 +139,11 @@ final class Mesa {
     var viuBoasVindas = UserDefaults.standard.bool(forKey: "viuBoasVindas") {
         didSet { UserDefaults.standard.set(viuBoasVindas, forKey: "viuBoasVindas") }
     }
+    var entraDireto = UserDefaults.standard.bool(forKey: "entraDireto") {
+        didSet { UserDefaults.standard.set(entraDireto, forKey: "entraDireto") }
+    }
+    /// Sem monitor: true quando a mesa está aberta no próprio iPhone (deitado); false mostra o Início.
+    var naMesa = UserDefaults.standard.bool(forKey: "entraDireto")
     var esquemaSistema: ColorScheme = .dark
 
     let notas = Notas()
@@ -155,7 +160,8 @@ final class Mesa {
     @ObservationIgnored weak var captura: CapturaTeclado?
 
     var esquema: ColorScheme { aparencia == 1 ? .light : aparencia == 2 ? .dark : esquemaSistema }
-    var orientacoes: UIInterfaceOrientationMask { !viuBoasVindas || modo == .cursor ? .portrait : .landscape }
+    var orientacoes: UIInterfaceOrientationMask { !viuBoasVindas || modo == .cursor || !naMesa ? .portrait : .landscape }
+    var mesaNoTelefone: Bool { modo == .toque && viuBoasVindas && naMesa }
     var tamanhoIcone: CGFloat { modo == .cursor ? 54 : 42 }
     var frente: Janela? { janelas.last { !$0.minimizada } }
     var areaUtil: CGRect {
@@ -170,6 +176,7 @@ final class Mesa {
         let env = ProcessInfo.processInfo.environment
         if let teste = env["DESK_TESTE"] {
             viuBoasVindas = env["DESK_BOASVINDAS"] == nil
+            naMesa = env["DESK_BOASVINDAS"] == nil && env["DESK_INICIO"] == nil
             if teste == "controle" {
                 modoFixo = .cursor
                 modo = .cursor
@@ -278,6 +285,28 @@ final class Mesa {
             h.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
         }
         cena.requestGeometryUpdate(.iOS(interfaceOrientations: orientacoes)) { _ in }
+    }
+
+    func entraNaMesa() {
+        Haptica.suave()
+        withAnimation(.easeInOut(duration: 0.4)) { naMesa = true }
+        atualizaOrientacao()
+    }
+
+    func voltaAoInicio() {
+        foco = nil
+        menu = nil
+        buscaAberta = false
+        captura?.mostra(false)
+        withAnimation(.easeInOut(duration: 0.4)) { naMesa = false }
+        atualizaOrientacao()
+    }
+
+    func reiniciaMesa() {
+        fechaTudo()
+        telaCheia = nil
+        Haptica.sucesso()
+        avisa("Mesa reiniciada", "Todas as janelas foram fechadas.", simbolo: "arrow.clockwise")
     }
 
     func concluiBoasVindas() {

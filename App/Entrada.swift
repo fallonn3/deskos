@@ -87,7 +87,7 @@ final class ReconhecedorMesa: UIGestureRecognizer, UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         let m = Mesa.shared
-        guard m.modo == .toque, m.viuBoasVindas, let v = view else { return false }
+        guard m.mesaNoTelefone, let v = view else { return false }
         let p = touch.location(in: v)
         if let achado = m.alvo(em: p), achado.alvo.web != nil {
             m.tocouWeb(janela: achado.alvo.janela)

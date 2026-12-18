@@ -41,6 +41,7 @@ extension Mesa {
             return [
                 ItemMenu(titulo: "Sobre o DeskOS", acao: { m.abre(.ajustes) }),
                 .linha,
+                ItemMenu(titulo: "Voltar ao Início", ativo: m.modo == .toque, acao: { m.voltaAoInicio() }),
                 ItemMenu(titulo: "Ajustes…", atalho: "⌘,", acao: { m.abre(.ajustes) }),
                 ItemMenu(titulo: "Buscar…", atalho: "⌘K", acao: { m.alternaBusca() }),
                 .linha,

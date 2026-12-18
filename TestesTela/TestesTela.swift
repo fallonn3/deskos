@@ -40,6 +40,15 @@ final class TestesTela: XCTestCase {
         sleep(2)
         foto("01-boas-vindas")
         toca(app, "Continuar")
+        sleep(2)
+        foto("02a-inicio")
+        toca(app, "aba-Ajustes")
+        sleep(1)
+        foto("02b-inicio-ajustes")
+        toca(app, "aba-Início")
+        sleep(1)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        toca(app, "entrar-mesa")
         sleep(3)
         foto("02-mesa-navegador")
     }

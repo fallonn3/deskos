@@ -65,9 +65,9 @@ final class Hospedeiro: UIHostingController<AnyView> {
         Mesa.shared.hospedeiro = self
     }
 
-    override var prefersStatusBarHidden: Bool { Mesa.shared.modo == .toque && Mesa.shared.viuBoasVindas }
-    override var prefersHomeIndicatorAutoHidden: Bool { Mesa.shared.modo == .toque && Mesa.shared.viuBoasVindas }
-    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { Mesa.shared.modo == .toque ? .all : [] }
+    override var prefersStatusBarHidden: Bool { Mesa.shared.mesaNoTelefone }
+    override var prefersHomeIndicatorAutoHidden: Bool { Mesa.shared.mesaNoTelefone }
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { Mesa.shared.mesaNoTelefone ? .all : [] }
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { Mesa.shared.orientacoes }
 
     override func viewSafeAreaInsetsDidChange() {
@@ -90,8 +90,11 @@ struct RaizTelefone: View {
             } else if mesa.modo == .cursor {
                 Controle()
                     .transition(.opacity)
-            } else {
+            } else if mesa.naMesa {
                 AreaDeTrabalho()
+                    .transition(.opacity)
+            } else {
+                Inicio()
                     .transition(.opacity)
             }
             CampoCaptura()
