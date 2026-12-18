@@ -42,6 +42,9 @@ final class Transmissao {
     /// para o trackpad e o resto do app nunca ficarem esperando.
     @ObservationIgnored private var liberaEm: CFTimeInterval = 0
     @ObservationIgnored private var somaCaptura: Double = 0
+    /// Até quando capturar sem parar (algo mudou há pouco: animações levam uns instantes).
+    @ObservationIgnored private var movimentoAte: CFTimeInterval = 0
+    @ObservationIgnored private var ultimaCaptura: CFTimeInterval = 0
     @ObservationIgnored private let filaJPEG = DispatchQueue(label: "deskos.jpeg", qos: .userInitiated)
     @ObservationIgnored private var fazendoJPEG = false
 
@@ -198,6 +201,7 @@ final class Transmissao {
             c.precisaChave = true
             c.envia(texto: ["t": "ok"])
             c.envia(texto: Self.estadoCursor())
+            mexeu()
             if !c.jpeg, let config = codificador?.config { c.envia(pacote: Self.pacote(1, Self.agoraMs(), config)) }
             codificador?.pedeChave()
             atualizaConectados()
@@ -268,6 +272,9 @@ final class Transmissao {
         if Mesa.shared.telaVirtual { Mesa.shared.desconecta() }
     }
 
+    /// Clique, tecla, rolagem, arrasto ou hover: captura seguida por um instante.
+    func mexeu() { movimentoAte = CACurrentMediaTime() + 0.9 }
+
     /// O cursor vai à parte, em texto: o navegador desenha na hora, sem esperar o próximo quadro de vídeo.
     func cursorMudou() {
         guard ativa else { return }
@@ -291,6 +298,9 @@ final class Transmissao {
         guard let janela, let pool else { return }
         let inicio = CACurrentMediaTime()
         guard inicio >= liberaEm else { return }
+        // parada: atualiza só 2 vezes por segundo (relógio, página carregando, quadro-chave pedido)
+        guard inicio < movimentoAte || inicio - ultimaCaptura >= 0.5 else { return }
+        ultimaCaptura = inicio
         let querH264 = clientes.values.contains { $0.ok && !$0.jpeg }
         let querJPEG = clientes.values.contains { $0.ok && $0.jpeg }
         guard querH264 || querJPEG else { return }
@@ -312,6 +322,15 @@ final class Transmissao {
         janela.drawHierarchy(in: CGRect(x: 0, y: 0, width: w, height: h), afterScreenUpdates: false)
         UIGraphicsPopContext()
         let imagem = (querJPEG && !fazendoJPEG && contador % 2 == 0) ? ctx.makeImage() : nil
+        if ProcessInfo.processInfo.environment["DESK_TESTE"] != nil, contador == 20 {
+            // comparação: o outro jeito de desenhar (CPU puro, sem o servidor de render)
+            let t0 = CACurrentMediaTime()
+            janela.layer.render(in: ctx)
+            let t1 = CACurrentMediaTime()
+            janela.drawHierarchy(in: CGRect(x: 0, y: 0, width: w, height: h), afterScreenUpdates: true)
+            let t2 = CACurrentMediaTime()
+            Codificador.anota("comparar: layer.render \(Int((t1 - t0) * 1000)) ms, drawHierarchy(depois) \(Int((t2 - t1) * 1000)) ms")
+        }
         if ProcessInfo.processInfo.environment["DESK_TESTE"] != nil, contador == 45 {
             Self.guardaFotoTeste(ctx)
         }

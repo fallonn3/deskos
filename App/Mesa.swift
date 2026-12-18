@@ -122,12 +122,14 @@ final class Mesa {
     // MARK: cursor
     var cursor = CGPoint(x: 300, y: 200)
     var formaCursor: FormaCursor = .seta {
-        didSet { if telaVirtual && formaCursor != oldValue { Transmissao.shared.cursorMudou() } }
+        didSet { if telaVirtual && formaCursor != oldValue { Transmissao.shared.cursorMudou(); mexeu() } }
     }
     var pressionado = false {
-        didSet { if telaVirtual && pressionado != oldValue { Transmissao.shared.cursorMudou() } }
+        didSet { if telaVirtual && pressionado != oldValue { Transmissao.shared.cursorMudou(); mexeu() } }
     }
-    var hover: String?
+    var hover: String? {
+        didSet { if hover != oldValue { mexeu() } }
+    }
 
     // MARK: ajustes guardados
     var fundo = UserDefaults.standard.integer(forKey: "fundo") {
@@ -410,6 +412,7 @@ final class Mesa {
     // MARK: entrada (dedo ou cursor)
 
     func pressiona(_ p: CGPoint) {
+        mexeu()
         pressionado = true
         guard let achado = alvo(em: p) else { sessao = nil; return }
         let id = achado.id, a = achado.alvo
@@ -422,6 +425,7 @@ final class Mesa {
     }
 
     func move(_ p: CGPoint) {
+        mexeu()
         guard var s = sessao else { return }
         let t = CGSize(width: p.x - s.inicio.x, height: p.y - s.inicio.y)
         if !s.arrastando && hypot(t.width, t.height) > 6 {
@@ -440,6 +444,7 @@ final class Mesa {
     }
 
     func solta(_ p: CGPoint) {
+        mexeu()
         pressionado = false
         guard let s = sessao else { return }
         sessao = nil
@@ -462,12 +467,14 @@ final class Mesa {
     }
 
     func cancela() {
+        mexeu()
         pressionado = false
         if let s = sessao, s.arrastando { s.alvo.arrasto?(.termina, .zero) }
         sessao = nil
     }
 
     func clique() {
+        mexeu()
         pressiona(cursor)
         solta(cursor)
     }
@@ -483,12 +490,14 @@ final class Mesa {
     }
 
     func cliqueDireito(_ p: CGPoint) {
+        mexeu()
         guard let a = alvo(em: p)?.alvo else { return }
         if let j = janela(a.janela) { traz(j) }
         a.direito?(p)
     }
 
     func rola(_ p: CGPoint, _ d: CGSize) {
+        mexeu()
         guard let a = alvo(em: p)?.alvo else { return }
         if let aba = a.web {
             aba.rola(em: CGPoint(x: p.x - a.quadro.minX, y: p.y - a.quadro.minY), largura: a.quadro.width, delta: d)
@@ -507,6 +516,9 @@ final class Mesa {
     }
 
     var fatorCursor: CGFloat { max(1.4, tamanho.width / 640) * velocidade }
+
+    /// Na transmissão a mesa só é recapturada quando algo muda (o cursor vai à parte).
+    private func mexeu() { if telaVirtual { Transmissao.shared.mexeu() } }
 
     func moveCursor(_ d: CGSize) {
         guard tamanho.width > 0 else { return }
@@ -573,6 +585,7 @@ final class Mesa {
     }
 
     func digita(_ texto: String) {
+        mexeu()
         if texto == "\n" || texto == "\r" { enter(); return }
         if texto == "\t" { return }
         switch foco {
@@ -597,6 +610,7 @@ final class Mesa {
     }
 
     func apaga() {
+        mexeu()
         switch foco {
         case .busca:
             if !busca.isEmpty { busca.removeLast() }
@@ -615,6 +629,7 @@ final class Mesa {
     }
 
     func enter() {
+        mexeu()
         switch foco {
         case .busca:
             let r = resultados
@@ -640,6 +655,7 @@ final class Mesa {
 
     /// Teclas especiais e atalhos de um teclado de verdade. Devolve true se tratou.
     func tecla(_ k: UIKey) -> Bool {
+        mexeu()
         let cmd = k.modifierFlags.contains(.command)
         let ctrl = k.modifierFlags.contains(.control)
         switch k.keyCode {
@@ -676,6 +692,7 @@ final class Mesa {
     }
 
     func esc() {
+        mexeu()
         if menu != nil { menu = nil; return }
         if buscaAberta { fechaBusca(); return }
         if telaCheia != nil { withAnimation(.spring(response: 0.4, dampingFraction: 0.9)) { telaCheia = nil }; return }
