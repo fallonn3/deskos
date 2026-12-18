@@ -114,6 +114,7 @@ final class Mesa {
     var recuoDireito: CGFloat = 0
     var versaoArquivos = 0
     var tecladoVisivel = false
+    var alturaTeclado: CGFloat = 0
     var usouTrackpad = false
 
     // MARK: cursor
@@ -188,6 +189,23 @@ final class Mesa {
             MainActor.assumeIsolated { Mesa.shared.configura(mouse) }
         }
         GCMouse.mice().forEach(configura)
+        NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { aviso in
+            let fim = (aviso.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue ?? .zero
+            let duracao = (aviso.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+            MainActor.assumeIsolated { Mesa.shared.tecladoMudou(fim, duracao: duracao) }
+        }
+        NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { aviso in
+            let duracao = (aviso.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+            MainActor.assumeIsolated { Mesa.shared.tecladoMudou(.zero, duracao: duracao) }
+        }
+    }
+
+    /// Quanto o teclado do iPhone cobre a parte de baixo da mesa (só no modo toque).
+    func tecladoMudou(_ fim: CGRect, duracao: Double) {
+        let telaAltura = cenaTelefone?.screen.bounds.height ?? UIScreen.main.bounds.height
+        let nova = fim == .zero ? 0 : max(0, telaAltura - fim.minY)
+        guard abs(nova - alturaTeclado) > 1 else { return }
+        withAnimation(.easeOut(duration: max(0.2, duracao))) { alturaTeclado = nova }
     }
 
     func abreIniciais() {
@@ -303,7 +321,23 @@ final class Mesa {
     }
 
     func quadroEfetivo(_ j: Janela) -> CGRect {
-        telaCheia == j.id ? CGRect(origin: .zero, size: tamanho) : j.quadro
+        let q = telaCheia == j.id ? CGRect(origin: .zero, size: tamanho) : j.quadro
+        return desviaTeclado(q, janela: j)
+    }
+
+    /// No modo toque, a janela onde se digita sobe (e encolhe se preciso) para ficar acima do teclado.
+    private func desviaTeclado(_ q: CGRect, janela j: Janela) -> CGRect {
+        guard modo == .toque, alturaTeclado > 0, !j.minimizada else { return q }
+        let alvoID = foco?.janela ?? (foco == nil ? frente?.id : nil)
+        guard alvoID == j.id else { return q }
+        let limite = tamanho.height - alturaTeclado - 6
+        guard q.maxY > limite else { return q }
+        let topo: CGFloat = telaCheia == j.id ? 0 : Metrica.barra + 4
+        let espaco = limite - topo
+        if q.height <= espaco {
+            return CGRect(x: q.minX, y: limite - q.height, width: q.width, height: q.height)
+        }
+        return CGRect(x: q.minX, y: topo, width: q.width, height: max(120, espaco))
     }
 
     func janelaNoTopo(em p: CGPoint) -> Janela? {
