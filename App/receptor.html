@@ -256,7 +256,7 @@ class ViaMSE {
     this.el.muted = true; this.el.autoplay = true; this.el.playsInline = true; this.el.disablePictureInPicture = true;
     tela.appendChild(this.el);
     this.ms = new MediaSource(); this.sb = null; this.fila = []; this.seq = 1; this.n = 0; this.tempos = new Map();
-    this.avcc = null; this.esperaChave = true;
+    this.avcc = null; this.esperaChave = true; this.chaves = []; this.pediuChave = 0;
     this.el.src = URL.createObjectURL(this.ms);
     this.ms.addEventListener("sourceopen", () => this.abre());
     if ("requestVideoFrameCallback" in this.el) {
@@ -293,6 +293,7 @@ class ViaMSE {
     const i = this.n++;
     this.tempos.set(i, tempo);
     this.tempos.delete(i - 300);
+    if (chave) this.chaves.push(i / 60);
     this.fila.push(MP4.fragmento(this.seq++, i * PASSO, PASSO, chave, d));
     if (this.fila.length > 30) { this.fila = this.fila.filter((_, i) => i === 0); this.esperaChave = true; envia({ t: "chave" }); }
     this.bombeia();
@@ -300,13 +301,19 @@ class ViaMSE {
   bombeia() {
     if (!this.sb || this.sb.updating || !this.fila.length) return;
     try { this.sb.appendBuffer(this.fila.shift()); }
-    catch (e) { console.warn(e); this.limpa(); }
+    catch (e) { console.warn(e); preparaVideo(); if (this.avcc) video.config(this.avcc); envia({ t: "chave" }); } // travou: recomeça limpo
   }
-  limpa() {
-    try {
-      const b = this.sb.buffered;
-      if (b.length && b.end(b.length - 1) - b.start(0) > 10 && !this.sb.updating) this.sb.remove(0, b.end(b.length - 1) - 4);
-    } catch (e) {}
+  // Só dá para apagar até um quadro-chave já tocado: apagar no meio leva junto os quadros que dependem dele.
+  limpa(guardado) {
+    if (guardado < 20 || !this.sb || this.sb.updating) return;
+    const antes = this.chaves.filter(t => t > this.el.buffered.start(0) + 1 && t < this.el.currentTime - 0.5);
+    if (antes.length) {
+      const ate = antes[antes.length - 1];
+      this.chaves = this.chaves.filter(t => t >= ate);
+      try { this.sb.remove(0, ate); } catch (e) {}
+    } else if (performance.now() - this.pediuChave > 3000) {
+      this.pediuChave = performance.now(); envia({ t: "chave" });
+    }
   }
   alcanca() {
     const b = this.el.buffered;
@@ -317,7 +324,7 @@ class ViaMSE {
     if (this.el.seeking) return;
     if (folga > 0.2) this.el.currentTime = fim - 0.02;          // ficou para trás: pula para o fim
     else this.el.playbackRate = folga > 0.05 ? 1.5 : 1;         // um pouco atrás: acelera até alcançar
-    if (fim - b.start(0) > 20 && !this.sb.updating) this.sb.remove(0, fim - 5);
+    this.limpa(fim - b.start(0));
   }
   tempoEm(segundos) { return this.tempos.get(Math.round(segundos * 60)); }
   jpeg() {}
