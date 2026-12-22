@@ -43,9 +43,7 @@ final class Transmissao {
     @ObservationIgnored private var ws: NWListener?
     @ObservationIgnored private var clientes: [ObjectIdentifier: Cliente] = [:]
     @ObservationIgnored private var janela: UIWindow?
-    /// A mesa inteira, com 1440×810 pontos, encolhida para caber na moldura.
-    @ObservationIgnored private weak var conteudo: UIView?
-    /// O pedaço da janela que é fotografado, com 1920/3 × 1080/3 pontos.
+    /// A mesa inteira, com 1440×810 pontos: é ela que é fotografada.
     @ObservationIgnored private weak var moldura: UIView?
     @ObservationIgnored private var relogio: BatidaQuadros?
     /// 0 = 1080p, 1 = menor. Cada um tem a própria sequência de quadros, então trocar não custa um quadro-chave.
@@ -84,8 +82,9 @@ final class Transmissao {
     @ObservationIgnored private var ultimaCaptura: CFTimeInterval = 0
     @ObservationIgnored private let filaJPEG = DispatchQueue(label: "deskos.jpeg", qos: .userInitiated)
     @ObservationIgnored private var fazendoJPEG = false
-    /// Pixels por ponto da tela do iPhone (3 no iPhone comum). A moldura da mesa tem 1920/3 × 1080/3 pontos:
-    /// assim o iOS desenha exatamente os pixels do vídeo, e não 9 vezes mais para depois encolher.
+    /// Pixels por ponto da tela do iPhone (3 no iPhone comum). A mesa é desenhada num retângulo de 1920/3 × 1080/3
+    /// pontos: assim o iOS faz exatamente os pixels do vídeo, e não 9 vezes mais para depois encolher.
+    /// Encolher a própria mesa não serve: o SwiftUI ignora a redução e deixa de desenhar o que passa de 640×360.
     @ObservationIgnored private var telaEscala: CGFloat = 1
     @ObservationIgnored private var comparacao = ""
     @ObservationIgnored private var comparou = false
@@ -348,8 +347,6 @@ final class Transmissao {
         let j = UIWindow(windowScene: cena)
         j.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue - 1)
         j.isUserInteractionEnabled = false
-        // A mesa tem 1440×810 pontos e é ampliada para os 1920×1080 pixels do vídeo. O conteúdo é
-        // desenhado já nessa escala: cada pixel do vídeo sai nítido, sem esticar imagem pronta.
         let raiz = UIHostingController(rootView: RaizExterna(transmitida: true))
         raiz.view.backgroundColor = .black
         let base = UIViewController()
@@ -359,21 +356,16 @@ final class Transmissao {
         base.addChild(raiz)
         let m = UIView()
         m.backgroundColor = .black
-        // O SwiftUI só desenha o que cabe na vista de fora, sem contar a redução: numa moldura de 640×360 o papel
-        // de parede e as listas saíam cortados. O palco tem o tamanho inteiro da mesa e é ele que encolhe.
-        let palco = UIView(frame: CGRect(origin: .zero, size: Self.pontos))
-        palco.addSubview(raiz.view)
-        m.addSubview(palco)
+        m.addSubview(raiz.view)
         base.view.addSubview(m)
         moldura = m
+        m.frame = CGRect(origin: .zero, size: Self.pontos)
         raiz.view.autoresizingMask = []
         raiz.view.frame = CGRect(origin: .zero, size: Self.pontos)
         raiz.didMove(toParent: base)
         j.rootViewController = base
-        conteudo = palco
-        j.frame = CGRect(x: 0, y: 0, width: Self.largura, height: Self.altura)
+        j.frame = CGRect(origin: .zero, size: Self.pontos)
         rapido = false
-        dimensiona()
         j.isHidden = false
         janela = j
         // a janela principal (o trackpad) fica por cima
@@ -402,19 +394,6 @@ final class Transmissao {
     }
 
     private var tamanhoAtual: (w: Int, h: Int) { rapido ? (Self.larguraRapida, Self.alturaRapida) : (Self.largura, Self.altura) }
-
-    /// Moldura com um pixel de vídeo por pixel de tela; o conteúdo continua com 1440×810 pontos por dentro.
-    private func dimensiona() {
-        let p = tamanhoAtual
-        let t = CGSize(width: CGFloat(p.w) / telaEscala, height: CGFloat(p.h) / telaEscala)
-        let k = t.width / Self.pontos.width
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        moldura?.frame = CGRect(origin: .zero, size: t)
-        conteudo?.transform = CGAffineTransform(scaleX: k, y: k)
-        conteudo?.center = CGPoint(x: t.width / 2, y: t.height / 2)
-        CATransaction.commit()
-    }
 
     private func novoBuffer() -> CVPixelBuffer? {
         let i = rapido ? 1 : 0
@@ -459,7 +438,6 @@ final class Transmissao {
             var medidos: [String: Double] = [:]
             for caso in casos {
                 self.rapido = caso.rapido
-                self.dimensiona()
                 try? await Task.sleep(for: .milliseconds(40))
                 var tempos: [Double] = []
                 for i in 0..<4 {
@@ -475,26 +453,10 @@ final class Transmissao {
                 }
                 medidos[caso.nome] = tempos.sorted().dropFirst(tempos.count / 2).first ?? 0
             }
-            if ProcessInfo.processInfo.environment["DESK_TESTE"] != nil, let moldura = self.moldura, let conteudo = self.conteudo {
-                self.rapido = false
-                moldura.frame = CGRect(origin: .zero, size: Self.pontos)
-                conteudo.transform = .identity
-                conteudo.center = CGPoint(x: Self.pontos.width / 2, y: Self.pontos.height / 2)
-                try? await Task.sleep(for: .milliseconds(80))
-                if let pb = self.novoBuffer() {
-                    CVPixelBufferLockBaseAddress(pb, [])
-                    let t = CACurrentMediaTime()
-                    let ctx = self.desenha(em: pb, cor: Self.corTela, direto: false)
-                    Codificador.anota("comparação plano B: \(Int((CACurrentMediaTime() - t) * 1000))ms")
-                    if let ctx { Self.guardaFotoTeste(ctx, "30-captura-planoB") }
-                    CVPixelBufferUnlockBaseAddress(pb, [])
-                }
-            }
             guard self.janela === janela else { self.comparando = false; return }
             self.direto = (medidos["direto"] ?? 999) < (medidos["p3"] ?? 0)
             self.mediaCheia = min(medidos["direto"] ?? 0, medidos["p3"] ?? 0) / 1000
             self.rapido = false
-            self.dimensiona()
             self.anterior = nil
             self.comparacao = casos.map { "\($0.nome)=\(Int((medidos[$0.nome] ?? 0).rounded()))ms" }.joined(separator: " ")
             Codificador.anota("comparação: \(self.comparacao)")
@@ -513,7 +475,7 @@ final class Transmissao {
         anterior = nil
         janela?.isHidden = true
         janela = nil
-        conteudo = nil
+        moldura = nil
         fps = 0
         if Mesa.shared.telaVirtual { Mesa.shared.desconecta() }
     }
@@ -561,13 +523,10 @@ final class Transmissao {
         let querRapido = podeRapido && inicio < emMovimentoAte
         if querRapido != rapido {
             rapido = querRapido
-            dimensiona()
             anterior = nil
             posTroca = true
             mudancasSeguidas = 0
             movimentoAte = max(movimentoAte, inicio + 0.3)
-            liberaEm = inicio + 0.012 // tempo de o sistema aplicar o tamanho novo
-            return
         }
 
         ultimaCaptura = inicio

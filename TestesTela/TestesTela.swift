@@ -259,7 +259,6 @@ final class TestesTela: XCTestCase {
             print("TELA preto em \(nome): \(Int(preto * 100))%")
             XCTAssertLessThan(preto, 0.05, "\(nome) tem pedaço preto")
         }
-        print("TELA preto no plano B: \(Int(Self.fracaoPreta("/tmp/deskos-fotos/30-captura-planoB.png") * 100))%")
         XCTAssertTrue(notas.contains("abriu janela loja"), "o clique do PC não chegou na Dock")
         XCTAssertTrue(notas.contains("instalou excalidraw"), "o teclado do PC não instalou")
         XCTAssertTrue(notas.contains("abriu janela web"), "o app instalado não abriu")
