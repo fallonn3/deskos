@@ -42,6 +42,8 @@ final class Transmissao {
     @ObservationIgnored private var clientes: [ObjectIdentifier: Cliente] = [:]
     @ObservationIgnored private var janela: UIWindow?
     @ObservationIgnored private weak var conteudo: UIView?
+    /// O pedaço da janela que é fotografado, com 1920/3 × 1080/3 pontos.
+    @ObservationIgnored private weak var moldura: UIView?
     @ObservationIgnored private var relogio: BatidaQuadros?
     @ObservationIgnored private var codificador: Codificador?
     @ObservationIgnored private var pool: CVPixelBufferPool?
@@ -65,7 +67,7 @@ final class Transmissao {
     @ObservationIgnored private var ultimaCaptura: CFTimeInterval = 0
     @ObservationIgnored private let filaJPEG = DispatchQueue(label: "deskos.jpeg", qos: .userInitiated)
     @ObservationIgnored private var fazendoJPEG = false
-    /// Pixels por ponto da tela do iPhone (3 no iPhone comum). A janela da mesa tem 1920/3 × 1080/3 pontos:
+    /// Pixels por ponto da tela do iPhone (3 no iPhone comum). A moldura da mesa tem 1920/3 × 1080/3 pontos:
     /// assim o iOS desenha exatamente os pixels do vídeo, e não 9 vezes mais para depois encolher.
     @ObservationIgnored private var telaEscala: CGFloat = 1
     @ObservationIgnored private var comparacao = ""
@@ -322,13 +324,21 @@ final class Transmissao {
         base.traitOverrides.displayScale = Self.escala
         telaEscala = max(1, cena.screen.scale)
         base.addChild(raiz)
-        base.view.addSubview(raiz.view)
+        let m = UIView()
+        m.backgroundColor = .black
+        m.clipsToBounds = true
+        m.addSubview(raiz.view)
+        base.view.addSubview(m)
+        moldura = m
         raiz.view.autoresizingMask = []
         raiz.view.bounds = CGRect(origin: .zero, size: Self.pontos)
         raiz.didMove(toParent: base)
         j.rootViewController = base
         conteudo = raiz.view
-        dimensiona(j, por: telaEscala)
+        // A janela continua grande: o SwiftUI só desenha o que cabe no tamanho dela, sem contar a redução.
+        // Numa janela de 640×360 o papel de parede e as listas saíam cortados.
+        j.frame = CGRect(x: 0, y: 0, width: Self.largura, height: Self.altura)
+        dimensiona(por: telaEscala)
         j.isHidden = false
         janela = j
         // a janela principal (o trackpad) fica por cima
@@ -352,23 +362,23 @@ final class Transmissao {
         relogio = r
     }
 
-    /// Janela com `por` pixels de vídeo em cada ponto; o conteúdo continua com 1440×810 pontos por dentro.
-    private func dimensiona(_ j: UIWindow, por e: CGFloat) {
+    /// Moldura com `por` pixels de vídeo em cada ponto; o conteúdo continua com 1440×810 pontos por dentro.
+    private func dimensiona(por e: CGFloat) {
         let t = CGSize(width: CGFloat(Self.largura) / e, height: CGFloat(Self.altura) / e)
-        j.frame = CGRect(origin: .zero, size: t)
-        j.rootViewController?.view.frame = CGRect(origin: .zero, size: t)
+        moldura?.frame = CGRect(origin: .zero, size: t)
         conteudo?.transform = CGAffineTransform(scaleX: Self.escala / e, y: Self.escala / e)
         conteudo?.center = CGPoint(x: t.width / 2, y: t.height / 2)
     }
 
-    private func desenha(_ janela: UIWindow, em pb: CVPixelBuffer, por e: CGFloat, cor: CGColorSpace) -> CGContext? {
+    private func desenha(em pb: CVPixelBuffer, por e: CGFloat, cor: CGColorSpace) -> CGContext? {
         guard let ctx = CGContext(data: CVPixelBufferGetBaseAddress(pb), width: Self.largura, height: Self.altura, bitsPerComponent: 8,
                                   bytesPerRow: CVPixelBufferGetBytesPerRow(pb), space: cor,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        guard let moldura else { return nil }
         ctx.translateBy(x: 0, y: CGFloat(Self.altura))
         ctx.scaleBy(x: e, y: -e)
         UIGraphicsPushContext(ctx)
-        janela.drawHierarchy(in: CGRect(x: 0, y: 0, width: CGFloat(Self.largura) / e, height: CGFloat(Self.altura) / e), afterScreenUpdates: false)
+        moldura.drawHierarchy(in: CGRect(x: 0, y: 0, width: CGFloat(Self.largura) / e, height: CGFloat(Self.altura) / e), afterScreenUpdates: false)
         UIGraphicsPopContext()
         return ctx
     }
@@ -383,7 +393,7 @@ final class Transmissao {
         Task { @MainActor in
             var partes: [String] = []
             for (nome, e, cor) in casos {
-                self.dimensiona(janela, por: e)
+                self.dimensiona(por: e)
                 try? await Task.sleep(for: .milliseconds(120))
                 var tempos: [Double] = []
                 for i in 0..<5 {
@@ -393,7 +403,7 @@ final class Transmissao {
                     guard let pb else { continue }
                     CVPixelBufferLockBaseAddress(pb, [])
                     let t = CACurrentMediaTime()
-                    let ctx = self.desenha(janela, em: pb, por: e, cor: cor)
+                    let ctx = self.desenha(em: pb, por: e, cor: cor)
                     tempos.append((CACurrentMediaTime() - t) * 1000)
                     if i == 4, let ctx { Self.guardaFotoTeste(ctx, "30-captura-\(nome)") }
                     CVPixelBufferUnlockBaseAddress(pb, [])
@@ -403,7 +413,7 @@ final class Transmissao {
                 partes.append("\(nome)=\(Int(meio.rounded()))ms")
             }
             guard self.janela === janela else { self.comparando = false; return }
-            self.dimensiona(janela, por: self.telaEscala)
+            self.dimensiona(por: self.telaEscala)
             self.comparacao = partes.joined(separator: " ")
             Codificador.anota("comparação: \(self.comparacao)")
             self.comparando = false
@@ -446,7 +456,7 @@ final class Transmissao {
     }
 
     private func quadro() {
-        guard !comparando, let janela, let pool else { return }
+        guard !comparando, janela != nil, let pool else { return }
         let inicio = CACurrentMediaTime()
         guard inicio >= liberaEm else { return }
         // parada: olha 5 vezes por segundo se algo mudou sozinho (vídeo, página carregando, relógio)
@@ -460,7 +470,7 @@ final class Transmissao {
         guard let pb else { return }
         let tempo = Self.agoraMs()
         CVPixelBufferLockBaseAddress(pb, [])
-        guard let ctx = desenha(janela, em: pb, por: telaEscala, cor: Self.corComum) else {
+        guard let ctx = desenha(em: pb, por: telaEscala, cor: Self.corComum) else {
             CVPixelBufferUnlockBaseAddress(pb, [])
             return
         }

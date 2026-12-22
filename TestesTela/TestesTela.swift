@@ -239,16 +239,37 @@ final class TestesTela: XCTestCase {
 
     /// O teste faz o papel do PC: clica na Loja pela Dock e instala um app digitando na busca.
     func testAComandoPC() {
-        let app = abre(["DESK_TRANSMITE": "1", "DESK_CODIGO": "1234", "DESK_INICIO": "1"], deitado: false)
+        let app = abre(["DESK_TRANSMITE": "1", "DESK_CODIGO": "1234", "DESK_INICIO": "1", "DESK_APARENCIA": "1"], deitado: false)
         sleep(4)
         let feito = roda(60) { try await Self.comandaPeloPC() }
         XCTAssertTrue(feito == true, "a conexão caiu")
         let notas = (try? String(contentsOfFile: "/tmp/deskos-fotos/codificador.txt", encoding: .utf8)) ?? ""
         for l in notas.split(separator: "\n") where l.contains("compara") || l.contains("captura") { print("TELA", l) }
+        // imagem inteira: nada de pedaço preto onde devia ter papel de parede ou janela
+        for nome in ["30-captura-novo.png", "26-pc-loja.jpg", "28-pc-app-web.jpg"] {
+            let preto = Self.fracaoPreta("/tmp/deskos-fotos/" + nome)
+            print("TELA preto em \(nome): \(Int(preto * 100))%")
+            XCTAssertLessThan(preto, 0.05, "\(nome) tem pedaço preto")
+        }
         XCTAssertTrue(notas.contains("abriu janela loja"), "o clique do PC não chegou na Dock")
         XCTAssertTrue(notas.contains("instalou excalidraw"), "o teclado do PC não instalou")
         XCTAssertTrue(notas.contains("abriu janela web"), "o app instalado não abriu")
         _ = app
+    }
+
+    static func fracaoPreta(_ arquivo: String) -> Double {
+        guard let img = UIImage(contentsOfFile: arquivo)?.cgImage else { return 1 }
+        let w = 192, h = 108
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let ok = px.withUnsafeMutableBytes { b -> Bool in
+            guard let c = CGContext(data: b.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            c.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard ok else { return 1 }
+        let pretos = stride(from: 0, to: px.count, by: 4).filter { px[$0] < 6 && px[$0 + 1] < 6 && px[$0 + 2] < 6 }.count
+        return Double(pretos) / Double(w * h)
     }
 
     nonisolated static func comandaPeloPC() async throws -> Bool {
