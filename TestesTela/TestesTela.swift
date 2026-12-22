@@ -244,13 +244,6 @@ final class TestesTela: XCTestCase {
         sleep(4)
         let feito = roda(60) { try await Self.comandaPeloPC() }
         XCTAssertTrue(feito == true, "a conexão caiu")
-        // arrastando uma janela: entra o vídeo menor; parou: volta o de 1080p
-        let duplo = roda(40) { try await Self.arrastaComDoisVideos() } ?? [:]
-        print("TELA dois vídeos: \(duplo.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))")
-        XCTAssertGreaterThan(duplo["menor", default: 0], 3, "o vídeo menor não entrou no arrasto")
-        XCTAssertGreaterThan(duplo["menorChave", default: 0], 0, "o vídeo menor começou sem quadro-chave")
-        XCTAssertGreaterThan(duplo["cheioDepois", default: 0], 0, "não voltou para 1080p quando parou")
-        XCTAssertEqual(duplo["ultimoFluxo"], 0, "terminou no vídeo menor")
         let notas = (try? String(contentsOfFile: "/tmp/deskos-fotos/codificador.txt", encoding: .utf8)) ?? ""
         for l in notas.split(separator: "\n") where l.contains("compara") || l.contains("captura") { print("TELA", l) }
         // imagem inteira: nada de pedaço preto onde devia ter papel de parede ou janela
@@ -262,6 +255,20 @@ final class TestesTela: XCTestCase {
         XCTAssertTrue(notas.contains("abriu janela loja"), "o clique do PC não chegou na Dock")
         XCTAssertTrue(notas.contains("instalou excalidraw"), "o teclado do PC não instalou")
         XCTAssertTrue(notas.contains("abriu janela web"), "o app instalado não abriu")
+        _ = app
+    }
+
+    /// Mesa parada, sem site carregando: senão a imagem nunca para e o vídeo menor continua, com razão.
+    func testBDoisVideos() {
+        let app = abre(["DESK_TRANSMITE": "1", "DESK_CODIGO": "1234", "DESK_INICIO": "1", "DESK_APARENCIA": "1"], deitado: false)
+        sleep(4)
+        // arrastando uma janela: entra o vídeo menor; parou: volta o de 1080p
+        let duplo = roda(70) { try await Self.arrastaComDoisVideos() } ?? [:]
+        print("TELA dois vídeos: \(duplo.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))")
+        XCTAssertGreaterThan(duplo["menor", default: 0], 3, "o vídeo menor não entrou no arrasto")
+        XCTAssertGreaterThan(duplo["menorChave", default: 0], 0, "o vídeo menor começou sem quadro-chave")
+        XCTAssertGreaterThan(duplo["cheioDepois", default: 0], 0, "não voltou para 1080p quando parou")
+        XCTAssertEqual(duplo["ultimoFluxo"], 0, "terminou no vídeo menor")
         _ = app
     }
 
@@ -322,16 +329,25 @@ final class TestesTela: XCTestCase {
         pacotes.valor = []
         let leitor = Task { while let m = try? await t.receive() { if case .data(let d) = m { pacotes.valor?.append(d) } } }
         defer { leitor.cancel(); t.cancel(with: .goingAway, reason: nil) }
-        try await Task.sleep(for: .seconds(3))
-        try await t.send(.string(#"{"t":"dn","x":0.3,"y":0.115}"#))
+        // Macs de teste lentos levam segundos para o primeiro quadro: espera o fato, não um tempo fixo
+        func espera(_ limite: Int, _ pronto: ([Data]) -> Bool) async throws {
+            for _ in 0..<(limite * 5) {
+                if pronto(pacotes.valor ?? []) { return }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+        }
+        try await espera(20) { $0.contains { $0.first == 2 } }
+        try await Task.sleep(for: .seconds(2))
+        try await t.send(.string(#"{"t":"dn","x":0.22,"y":0.068}"#))
         for i in 0..<200 {
-            let x = 0.3 + 0.08 * sin(Double(i) / 12), y = 0.14 + 0.02 * cos(Double(i) / 12)
+            let x = 0.22 + 0.08 * sin(Double(i) / 12), y = 0.09 + 0.02 * cos(Double(i) / 12)
             try await t.send(.string("{\"t\":\"mv\",\"x\":\(x),\"y\":\(y)}"))
             try await Task.sleep(for: .milliseconds(20))
         }
-        try await t.send(.string(#"{"t":"up","x":0.3,"y":0.16}"#))
+        try await t.send(.string(#"{"t":"up","x":0.22,"y":0.11}"#))
         let noFim = pacotes.valor?.count ?? 0
-        try await Task.sleep(for: .seconds(3))
+        try await espera(20) { p in p.count > noFim && (p.last?.first ?? 99) < 10 }
+        try await Task.sleep(for: .seconds(2))
         let todos = pacotes.valor ?? []
         // guarda para conferir a imagem num decodificador de verdade: [u32 tamanho][pacote]...
         var arquivo = Data()
