@@ -217,6 +217,21 @@ private struct CartaoMonitor: View {
                     .multilineTextAlignment(.center)
                     .padding(.top, 4)
                     .padding(.horizontal, 12)
+                if !ligado && !soSom {
+                    Button {
+                        Haptica.leve()
+                        ajuda = true
+                    } label: {
+                        Label("Para ver na TV: Central de Controle → Espelhar Tela", systemImage: "rectangle.on.rectangle")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Color(hex: 0x5B8CFF))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .buttonStyle(EstiloAperto())
+                    .padding(.top, 10)
+                    .accessibilityIdentifier("dica-espelhar")
+                }
                 if soSom {
                     AvisoSoSom()
                         .padding(.top, 14)

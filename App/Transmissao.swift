@@ -9,7 +9,7 @@ import VideoToolbox
 ///
 /// O iPhone abre dois servidores: HTTP na porta 8080 (entrega a página `receptor.html`)
 /// e WebSocket na 8081 (código de 4 dígitos, depois os quadros). A mesa é desenhada
-/// numa janela fora da tela de 1920×1080, codificada em H.264 pelo VideoToolbox e
+/// numa janela fora da tela, codificada em H.264 pelo VideoToolbox e
 /// enviada em pedaços AVCC. Navegadores sem H.264 recebem JPEG.
 ///
 /// Pacote binário: [u8 tipo][f64 tempo em ms][dados]: 1 avcC, 2 quadro-chave, 3 quadro, 4 JPEG.
@@ -18,8 +18,11 @@ import VideoToolbox
 final class Transmissao {
     static let shared = Transmissao()
     static let portaHTTP: UInt16 = 8080
-    /// 720p: metade dos pixels de 1080p, letras maiores na TV e captura bem mais rápida.
-    static let largura = 1280, altura = 720
+    /// Pixels do vídeo: 1080p, para um monitor Full HD mostrar ponto a ponto.
+    static let largura = 1920, altura = 1080
+    /// Pontos da mesa: menos ampliada que em 720p, com mais espaço para as janelas.
+    static let pontos = CGSize(width: 1440, height: 810)
+    static let escala = CGFloat(largura) / pontos.width
 
     var ativa = false
     var codigo = "0000"
@@ -35,13 +38,21 @@ final class Transmissao {
     @ObservationIgnored private var relogio: BatidaQuadros?
     @ObservationIgnored private var codificador: Codificador?
     @ObservationIgnored private var pool: CVPixelBufferPool?
+    @ObservationIgnored private var anterior: CVPixelBuffer?
+    /// Quadros repetidos que ainda faltam mandar depois que a imagem parou: deixam o texto nítido.
+    @ObservationIgnored private var retoques = 0
+    @ObservationIgnored private var repete = true
+    @ObservationIgnored private var taxa = Codificador.taxaMaxima
+    @ObservationIgnored private var mexeuTaxa: CFTimeInterval = 0
     @ObservationIgnored private var contador = 0
     @ObservationIgnored private var quadrosSeg = 0
+    @ObservationIgnored private var capturasSeg = 0
     @ObservationIgnored private var inicioSeg = CACurrentMediaTime()
-    /// A captura roda na linha principal: depois de cada quadro, descansa pelo menos o mesmo tempo,
-    /// para o trackpad e o resto do app nunca ficarem esperando.
+    /// A captura roda na linha principal: depois de cada quadro sobra uma folga curta,
+    /// para o trackpad e o resto do app continuarem respondendo.
     @ObservationIgnored private var liberaEm: CFTimeInterval = 0
     @ObservationIgnored private var somaCaptura: Double = 0
+    @ObservationIgnored private var somaSeg: Double = 0
     /// Até quando capturar sem parar (algo mudou há pouco: animações levam uns instantes).
     @ObservationIgnored private var movimentoAte: CFTimeInterval = 0
     @ObservationIgnored private var ultimaCaptura: CFTimeInterval = 0
@@ -70,7 +81,11 @@ final class Transmissao {
             h.start(queue: .main)
             http = h
 
-            let parametros = NWParameters.tcp
+            // sem juntar pacotes pequenos (Nagle) e com prioridade de vídeo ao vivo no Wi‑Fi
+            let tcp = NWProtocolTCP.Options()
+            tcp.noDelay = true
+            let parametros = NWParameters(tls: nil, tcp: tcp)
+            parametros.serviceClass = .interactiveVideo
             let opcoes = NWProtocolWebSocket.Options()
             opcoes.autoReplyPing = true
             opcoes.maximumMessageSize = 1 << 20
@@ -202,6 +217,7 @@ final class Transmissao {
             c.envia(texto: ["t": "ok"])
             c.envia(texto: Self.estadoCursor())
             mexeu()
+            repete = true
             if !c.jpeg, let config = codificador?.config { c.envia(pacote: Self.pacote(1, Self.agoraMs(), config)) }
             codificador?.pedeChave()
             atualizaConectados()
@@ -209,6 +225,7 @@ final class Transmissao {
             c.envia(texto: ["t": "p", "a": m["a"] ?? 0, "s": Self.agoraMs()])
         case "chave":
             c.precisaChave = true
+            repete = true
             codificador?.pedeChave()
         default:
             break
@@ -236,9 +253,21 @@ final class Transmissao {
         j.frame = CGRect(x: 0, y: 0, width: Self.largura, height: Self.altura)
         j.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue - 1)
         j.isUserInteractionEnabled = false
+        // A mesa tem 1440×810 pontos e é ampliada para os 1920×1080 pixels do vídeo. O conteúdo é
+        // desenhado já nessa escala: cada pixel do vídeo sai nítido, sem esticar imagem pronta.
         let raiz = UIHostingController(rootView: RaizExterna(transmitida: true))
         raiz.view.backgroundColor = .black
-        j.rootViewController = raiz
+        let base = UIViewController()
+        base.view.backgroundColor = .black
+        base.traitOverrides.displayScale = Self.escala
+        base.addChild(raiz)
+        base.view.addSubview(raiz.view)
+        raiz.view.autoresizingMask = []
+        raiz.view.bounds = CGRect(origin: .zero, size: Self.pontos)
+        raiz.view.center = CGPoint(x: CGFloat(Self.largura) / 2, y: CGFloat(Self.altura) / 2)
+        raiz.view.transform = CGAffineTransform(scaleX: Self.escala, y: Self.escala)
+        raiz.didMove(toParent: base)
+        j.rootViewController = base
         j.isHidden = false
         janela = j
         // a janela principal (o trackpad) fica por cima
@@ -266,6 +295,7 @@ final class Transmissao {
         relogio?.para(); relogio = nil
         codificador?.encerra(); codificador = nil
         pool = nil
+        anterior = nil
         janela?.isHidden = true
         janela = nil
         fps = 0
@@ -298,8 +328,8 @@ final class Transmissao {
         guard let janela, let pool else { return }
         let inicio = CACurrentMediaTime()
         guard inicio >= liberaEm else { return }
-        // parada: atualiza só 2 vezes por segundo (relógio, página carregando, quadro-chave pedido)
-        guard inicio < movimentoAte || inicio - ultimaCaptura >= 0.5 else { return }
+        // parada: olha 5 vezes por segundo se algo mudou sozinho (vídeo, página carregando, relógio)
+        guard inicio < movimentoAte || repete || retoques > 0 || inicio - ultimaCaptura >= 0.2 else { return }
         ultimaCaptura = inicio
         let querH264 = clientes.values.contains { $0.ok && !$0.jpeg }
         let querJPEG = clientes.values.contains { $0.ok && $0.jpeg }
@@ -321,34 +351,42 @@ final class Transmissao {
         UIGraphicsPushContext(ctx)
         janela.drawHierarchy(in: CGRect(x: 0, y: 0, width: w, height: h), afterScreenUpdates: false)
         UIGraphicsPopContext()
-        let imagem = (querJPEG && !fazendoJPEG && contador % 2 == 0) ? ctx.makeImage() : nil
-        if ProcessInfo.processInfo.environment["DESK_TESTE"] != nil, contador == 20 {
-            // comparação: o outro jeito de desenhar (CPU puro, sem o servidor de render)
-            let t0 = CACurrentMediaTime()
-            janela.layer.render(in: ctx)
-            let t1 = CACurrentMediaTime()
-            janela.drawHierarchy(in: CGRect(x: 0, y: 0, width: w, height: h), afterScreenUpdates: true)
-            let t2 = CACurrentMediaTime()
-            Codificador.anota("comparar: layer.render \(Int((t1 - t0) * 1000)) ms, drawHierarchy(depois) \(Int((t2 - t1) * 1000)) ms")
-        }
-        if ProcessInfo.processInfo.environment["DESK_TESTE"] != nil, contador == 45 {
+        let imagem = (querJPEG && !fazendoJPEG) ? ctx.makeImage() : nil
+        if ProcessInfo.processInfo.environment["DESK_TESTE"] != nil, contador == 25 {
             Self.guardaFotoTeste(ctx)
         }
         CVPixelBufferUnlockBaseAddress(pb, [])
         contador += 1
+        let mudou = anterior.map { !Self.iguais($0, pb) } ?? true
+        anterior = pb
         let gasto = CACurrentMediaTime() - inicio
-        liberaEm = CACurrentMediaTime() + gasto
+        liberaEm = CACurrentMediaTime() + min(gasto * 0.3, 0.008)
         somaCaptura += gasto
+        somaSeg += gasto
         if contador % 30 == 0 {
             Codificador.anota("captura: \(Int(somaCaptura / 30 * 1000)) ms por quadro, \(fps) fps")
             somaCaptura = 0
         }
 
+        defer { fechaSegundo() }
+        if mudou {
+            movimentoAte = max(movimentoAte, CACurrentMediaTime() + 0.25)
+            retoques = 3
+        } else if repete {
+            repete = false
+        } else if retoques > 0 {
+            retoques -= 1
+        } else {
+            return // nada mudou e a imagem final já foi: não gasta rede nem bateria
+        }
+        repete = false
+        quadrosSeg += 1
+
         if querH264 { codificador?.codifica(pb, tempo: tempo) }
         if let imagem {
             fazendoJPEG = true
             filaJPEG.async {
-                let d = UIImage(cgImage: imagem).jpegData(compressionQuality: 0.6)
+                let d = UIImage(cgImage: imagem).jpegData(compressionQuality: 0.75)
                 Task { @MainActor in
                     let t = Transmissao.shared
                     t.fazendoJPEG = false
@@ -356,13 +394,41 @@ final class Transmissao {
                 }
             }
         }
-        quadrosSeg += 1
+    }
+
+    /// Uma vez por segundo: FPS e tempo de captura (o navegador mostra no painel da tecla I).
+    private func fechaSegundo() {
+        capturasSeg += 1
         let agora = CACurrentMediaTime()
-        if agora - inicioSeg >= 1 {
-            fps = Int((Double(quadrosSeg) / (agora - inicioSeg)).rounded())
-            quadrosSeg = 0
-            inicioSeg = agora
+        guard agora - inicioSeg >= 1 else { return }
+        let novo = Int((Double(quadrosSeg) / (agora - inicioSeg)).rounded())
+        if novo != fps { fps = novo }
+        let ms = somaSeg / Double(max(capturasSeg, 1)) * 1000
+        for c in clientes.values where c.ok { c.envia(texto: ["t": "m", "cap": (ms * 10).rounded() / 10, "fps": novo, "taxa": taxa]) }
+        quadrosSeg = 0
+        capturasSeg = 0
+        somaSeg = 0
+        inicioSeg = agora
+        // rede folgada há 5 s: devolve a qualidade aos poucos
+        if taxa < Codificador.taxaMaxima, agora - mexeuTaxa > 5 {
+            taxa = min(Codificador.taxaMaxima, taxa * 5 / 4)
+            mexeuTaxa = agora
+            codificador?.mudaTaxa(taxa)
         }
+    }
+
+    /// Compara uma linha a cada quatro com o quadro anterior: decide se vale a pena mandar.
+    private static func iguais(_ a: CVPixelBuffer, _ b: CVPixelBuffer) -> Bool {
+        CVPixelBufferLockBaseAddress(a, .readOnly)
+        CVPixelBufferLockBaseAddress(b, .readOnly)
+        defer {
+            CVPixelBufferUnlockBaseAddress(a, .readOnly)
+            CVPixelBufferUnlockBaseAddress(b, .readOnly)
+        }
+        guard let pa = CVPixelBufferGetBaseAddress(a), let pb = CVPixelBufferGetBaseAddress(b) else { return false }
+        let la = CVPixelBufferGetBytesPerRow(a), lb = CVPixelBufferGetBytesPerRow(b)
+        for y in stride(from: 0, to: altura, by: 4) where memcmp(pa + y * la, pb + y * lb, largura * 4) != 0 { return false }
+        return true
     }
 
     private func saida(_ tipo: UInt8, _ tempo: Double, _ dados: Data) {
@@ -378,7 +444,14 @@ final class Transmissao {
             // rede lenta: larga quadros até o próximo quadro-chave em vez de acumular atraso
             if c.pendentes > 8 && tipo == 3 {
                 c.precisaChave = true
+                repete = true
                 codificador?.pedeChave()
+                let agora = CACurrentMediaTime()
+                if agora - mexeuTaxa > 1 {
+                    mexeuTaxa = agora
+                    taxa = max(Codificador.taxaMinima, taxa * 7 / 10)
+                    codificador?.mudaTaxa(taxa)
+                }
                 continue
             }
             if tipo == 2 { c.precisaChave = false }
@@ -465,7 +538,7 @@ final class Cliente {
     }
 }
 
-/// Bate 30 vezes por segundo.
+/// Bate até 60 vezes por segundo.
 final class BatidaQuadros: NSObject {
     private var link: CADisplayLink?
     private let acao: @MainActor () -> Void
@@ -474,7 +547,7 @@ final class BatidaQuadros: NSObject {
 
     func comeca() {
         let l = CADisplayLink(target: self, selector: #selector(BatidaQuadros.bate))
-        l.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 30, preferred: 30)
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         l.add(to: .main, forMode: .common)
         link = l
     }
@@ -486,6 +559,7 @@ final class BatidaQuadros: NSObject {
 
 /// H.264 em tempo real pelo VideoToolbox. Entrega avcC (tipo 1) quando muda e os quadros em AVCC.
 final class Codificador: @unchecked Sendable {
+    static let taxaMaxima = 16_000_000, taxaMinima = 4_000_000
     private var sessao: VTCompressionSession?
     private let saida: (UInt8, Double, Data) -> Void
     private let trava = NSLock()
@@ -510,13 +584,20 @@ final class Codificador: @unchecked Sendable {
         Self.anota("criar: \(st) sessão=\(s != nil)")
         guard let s else { return }
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
-        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_Main_AutoLevel)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
-        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: 120 as CFNumber)
-        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: 30 as CFNumber)
-        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: 5_000_000 as CFNumber)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: 3600 as CFNumber)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: 60 as CFNumber)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: Self.taxaMaxima as CFNumber)
+        // teto de compressão: texto nunca vira borrão (só o modo de baixa latência aceita; os outros ignoram)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxAllowedFrameQP, value: 32 as CFNumber)
         VTCompressionSessionPrepareToEncodeFrames(s)
         sessao = s
+    }
+
+    func mudaTaxa(_ bits: Int) {
+        guard let sessao else { return }
+        VTSessionSetProperty(sessao, key: kVTCompressionPropertyKey_AverageBitRate, value: bits as CFNumber)
     }
 
     func pedeChave() { trava.lock(); _chave = true; trava.unlock() }

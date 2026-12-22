@@ -127,6 +127,28 @@ final class TestesTela: XCTestCase {
         foto("16-controle-teclado")
     }
 
+    /// Cada gesto do trackpad vira o que deve: toque é clique mesmo se o dedo escorregar, deslizar só move.
+    func test8Trackpad() {
+        let app = abre(["DESK_TESTE": "controle"], deitado: false)
+        let pad = elemento(app, "trackpad-area")
+        XCTAssertTrue(pad.waitForExistence(timeout: 8))
+        func valor() -> String { (pad.value as? String) ?? "" }
+        let meio = pad.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        meio.tap()
+        XCTAssertEqual(valor(), "cliques=1 direitos=0 arrastos=0")
+        sleep(1)
+        meio.press(forDuration: 0.02, thenDragTo: meio.withOffset(CGVector(dx: 9, dy: 0)), withVelocity: 400, thenHoldForDuration: 0)
+        print("TELA toque escorregado:", valor())
+        sleep(1)
+        let antes = valor()
+        meio.press(forDuration: 0.05, thenDragTo: meio.withOffset(CGVector(dx: 90, dy: 60)))
+        XCTAssertEqual(valor(), antes, "deslizar não pode clicar")
+        sleep(1)
+        pad.twoFingerTap()
+        XCTAssertTrue(valor().contains("direitos=1"), valor())
+        print("TELA trackpad:", valor())
+    }
+
     func test5Vidro() {
         for (aparencia, nome) in [("1", "claro"), ("2", "escuro")] {
             let app = abre(["DESK_FUNDO": "4", "DESK_APARENCIA": aparencia, "DESK_ABRE": "arquivos,notas"])

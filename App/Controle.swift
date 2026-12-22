@@ -148,13 +148,30 @@ struct SuperficieTrackpad: UIViewRepresentable {
 }
 
 /// O trackpad: um dedo move, toque clica, dois dedos rolam (com inércia), toque duplo e segura arrasta.
+/// Lê os toques direto, sem reconhecedores de gesto: o cursor anda desde o começo do movimento e um
+/// toque em que o dedo escorrega um pouco continua sendo clique.
 final class Trackpad: UIView {
     let brilho = CAGradientLayer()
-    var ultimo = CGPoint.zero
-    var arrastando = false
     var inercia: CADisplayLink?
     var velocidade = CGPoint.zero
     var rolagemAcumulada: CGFloat = 0
+
+    private var dedos: [UITouch] = []
+    private var maxDedos = 0
+    private var comecou: TimeInterval = 0
+    private var inicio = CGPoint.zero
+    private var ultimo = CGPoint.zero
+    private var ultimoTempo: TimeInterval = 0
+    private var distancia: CGFloat = 0
+    private var moveu = false
+    private var rolou = false
+    private var arrastando = false
+    private var cursorInicio = CGPoint.zero
+    private var toqueAnterior: (quando: TimeInterval, onde: CGPoint)?
+    private var esperaArrasto: DispatchWorkItem?
+    // só para os testes conferirem o que cada gesto virou
+    private var cliques = 0, direitos = 0, arrastos = 0
+    private let emTeste = ProcessInfo.processInfo.environment["DESK_TESTE"] != nil
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -173,67 +190,176 @@ final class Trackpad: UIView {
         brilho.frame = CGRect(x: 0, y: 0, width: 150, height: 150)
         brilho.opacity = 0
         layer.addSublayer(brilho)
-
-        let gMover = UIPanGestureRecognizer(target: self, action: #selector(Trackpad.mover(_:)))
-        gMover.minimumNumberOfTouches = 1
-        gMover.maximumNumberOfTouches = 1
-        let gRolar = UIPanGestureRecognizer(target: self, action: #selector(Trackpad.rolar(_:)))
-        gRolar.minimumNumberOfTouches = 2
-        gRolar.maximumNumberOfTouches = 2
-        let gTocar = UITapGestureRecognizer(target: self, action: #selector(Trackpad.tocar(_:)))
-        let gDireito = UITapGestureRecognizer(target: self, action: #selector(Trackpad.direito(_:)))
-        gDireito.numberOfTouchesRequired = 2
-        let gArrastar = UILongPressGestureRecognizer(target: self, action: #selector(Trackpad.arrastar(_:)))
-        gArrastar.numberOfTapsRequired = 1
-        gArrastar.minimumPressDuration = 0.12
-        gArrastar.allowableMovement = 2000
-        for g in [gMover, gRolar, gTocar, gDireito, gArrastar] as [UIGestureRecognizer] {
-            g.cancelsTouchesInView = false
-            addGestureRecognizer(g)
+        if emTeste {
+            isAccessibilityElement = true
+            accessibilityIdentifier = "trackpad-area"
+            conta()
         }
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    var fator: CGFloat { Mesa.shared.fatorCursor }
+    private func conta() {
+        if emTeste { accessibilityValue = "cliques=\(cliques) direitos=\(direitos) arrastos=\(arrastos)" }
+    }
 
     func usou() {
         if !Mesa.shared.usouTrackpad { withAnimation(.easeOut(duration: 0.4)) { Mesa.shared.usouTrackpad = true } }
     }
 
-    @objc func mover(_ g: UIPanGestureRecognizer) {
-        guard !arrastando else { return }
-        let t = g.translation(in: self)
-        g.setTranslation(.zero, in: self)
-        let v = g.velocity(in: self)
-        let acel = 1 + min(2.2, hypot(v.x, v.y) / 900)
-        Mesa.shared.moveCursor(CGSize(width: t.x * fator * acel, height: t.y * fator * acel))
-        if g.state == .began { usou() }
+    // MARK: toques
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let primeiro = dedos.isEmpty
+        for t in touches where !dedos.contains(t) { dedos.append(t) }
+        guard let t = dedos.first else { return }
+        if primeiro {
+            paraInercia()
+            comecou = t.timestamp
+            inicio = t.location(in: self)
+            maxDedos = 0
+            distancia = 0
+            moveu = false
+            rolou = false
+            velocidade = .zero
+            cursorInicio = Mesa.shared.cursor
+            // segundo toque logo depois do primeiro: parado ou andando, vira arrasto
+            if dedos.count == 1, let a = toqueAnterior, t.timestamp - a.quando < 0.3,
+               hypot(a.onde.x - inicio.x, a.onde.y - inicio.y) < 60 {
+                let item = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.comecaArrasto() } }
+                esperaArrasto = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: item)
+            }
+        }
+        maxDedos = max(maxDedos, dedos.count)
+        if dedos.count > 1 { cancelaEspera() }
+        ultimo = centro()
+        ultimoTempo = t.timestamp
+        mostraBrilho(ultimo)
     }
 
-    @objc func rolar(_ g: UIPanGestureRecognizer) {
-        let m = Mesa.shared
-        switch g.state {
-        case .began:
-            paraInercia()
-            usou()
-        case .changed:
-            let t = g.translation(in: self)
-            g.setTranslation(.zero, in: self)
-            m.rola(m.cursor, CGSize(width: -t.x * 1.8, height: -t.y * 1.8))
-            rolagemAcumulada += abs(t.y)
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = dedos.first else { return }
+        let p = centro()
+        mostraBrilho(p)
+        let d = CGPoint(x: p.x - ultimo.x, y: p.y - ultimo.y)
+        let dt = max(t.timestamp - ultimoTempo, 1.0 / 240)
+        if arrastando {
+            avanca(p, t.timestamp)
+            anda(d, dt)
+            return
+        }
+        if maxDedos == 1 {
+            distancia = max(distancia, hypot(p.x - inicio.x, p.y - inicio.y))
+            if !moveu {
+                guard distancia > 3 else { return }
+                moveu = true
+                usou()
+                if esperaArrasto != nil { comecaArrasto() }
+            }
+            avanca(p, t.timestamp)
+            anda(d, dt)
+        } else if dedos.count >= 2 {
+            if !rolou {
+                guard hypot(d.x, d.y) > 4 else { return }
+                rolou = true
+                usou()
+            }
+            avanca(p, t.timestamp)
+            let m = Mesa.shared
+            m.rola(m.cursor, CGSize(width: -d.x * 1.8, height: -d.y * 1.8))
+            let v = CGPoint(x: -d.x * 1.8 / dt / 60, y: -d.y * 1.8 / dt / 60)
+            velocidade = CGPoint(x: velocidade.x * 0.4 + v.x * 0.6, y: velocidade.y * 0.4 + v.y * 0.6)
+            rolagemAcumulada += abs(d.y)
             if rolagemAcumulada > 60 {
                 rolagemAcumulada = 0
                 Haptica.selecao()
             }
-        case .ended:
-            let v = g.velocity(in: self)
-            velocidade = CGPoint(x: -v.x * 1.8 / 60, y: -v.y * 1.8 / 60)
-            if hypot(velocidade.x, velocidade.y) > 2 { comecaInercia() }
-        default:
-            break
         }
     }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let agora = touches.map(\.timestamp).max() ?? 0
+        dedos.removeAll { touches.contains($0) }
+        guard dedos.isEmpty else {
+            ultimo = centro() // tirou um dos dedos: o centro muda, o cursor não pode pular
+            return
+        }
+        escondeBrilho()
+        cancelaEspera()
+        let m = Mesa.shared
+        let duracao = agora - comecou
+        if arrastando {
+            arrastando = false
+            m.solta(m.cursor)
+        } else if maxDedos == 1 {
+            // toque: rápido e quase no mesmo lugar. O cursor volta para onde a pessoa mirou.
+            guard duracao < 0.3, distancia < 14 else { toqueAnterior = nil; return }
+            if moveu { m.moveCursor(CGSize(width: cursorInicio.x - m.cursor.x, height: cursorInicio.y - m.cursor.y)) }
+            Haptica.clique()
+            m.clique()
+            cliques += 1
+            toqueAnterior = (agora, inicio)
+            usou()
+        } else if !rolou {
+            guard duracao < 0.45 else { return }
+            Haptica.clique()
+            m.cliqueDireito(m.cursor)
+            direitos += 1
+            usou()
+        } else if agora - ultimoTempo < 0.06, hypot(velocidade.x, velocidade.y) > 2 {
+            comecaInercia()
+        }
+        conta()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        dedos.removeAll { touches.contains($0) }
+        guard dedos.isEmpty else { return }
+        cancelaEspera()
+        escondeBrilho()
+        toqueAnterior = nil
+        if arrastando {
+            arrastando = false
+            Mesa.shared.solta(Mesa.shared.cursor)
+        }
+    }
+
+    private func centro() -> CGPoint {
+        guard !dedos.isEmpty else { return ultimo }
+        let pontos = dedos.prefix(2).map { $0.location(in: self) }
+        return CGPoint(x: pontos.map(\.x).reduce(0, +) / CGFloat(pontos.count), y: pontos.map(\.y).reduce(0, +) / CGFloat(pontos.count))
+    }
+
+    private func avanca(_ p: CGPoint, _ tempo: TimeInterval) {
+        ultimo = p
+        ultimoTempo = tempo
+    }
+
+    /// Devagar é preciso, rápido atravessa a tela.
+    private func anda(_ d: CGPoint, _ dt: TimeInterval) {
+        let v = hypot(d.x, d.y) / dt
+        let ganho = Mesa.shared.fatorCursor * (0.6 + min(2.4, v / 700))
+        Mesa.shared.moveCursor(CGSize(width: d.x * ganho, height: d.y * ganho))
+    }
+
+    private func comecaArrasto() {
+        cancelaEspera()
+        guard !arrastando, dedos.count == 1 else { return }
+        arrastando = true
+        toqueAnterior = nil
+        arrastos += 1
+        conta()
+        Haptica.pega()
+        Mesa.shared.pressiona(Mesa.shared.cursor)
+    }
+
+    private func cancelaEspera() {
+        esperaArrasto?.cancel()
+        esperaArrasto = nil
+    }
+
+    // MARK: inércia da rolagem
 
     func comecaInercia() {
         paraInercia()
@@ -255,58 +381,7 @@ final class Trackpad: UIView {
         if hypot(velocidade.x, velocidade.y) < 0.4 { paraInercia() }
     }
 
-    @objc func tocar(_ g: UITapGestureRecognizer) {
-        paraInercia()
-        Haptica.clique()
-        Mesa.shared.clique()
-        usou()
-    }
-
-    @objc func direito(_ g: UITapGestureRecognizer) {
-        Haptica.clique()
-        Mesa.shared.cliqueDireito(Mesa.shared.cursor)
-        usou()
-    }
-
-    @objc func arrastar(_ g: UILongPressGestureRecognizer) {
-        let m = Mesa.shared
-        let p = g.location(in: self)
-        switch g.state {
-        case .began:
-            arrastando = true
-            ultimo = p
-            Haptica.pega()
-            m.pressiona(m.cursor)
-        case .changed:
-            let d = CGSize(width: (p.x - ultimo.x) * fator, height: (p.y - ultimo.y) * fator)
-            ultimo = p
-            m.moveCursor(d)
-        default:
-            arrastando = false
-            m.solta(m.cursor)
-        }
-    }
-
-    // Brilho que segue o dedo.
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesBegan(touches, with: event)
-        if let t = touches.first { mostraBrilho(t.location(in: self)) }
-    }
-
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesMoved(touches, with: event)
-        if let t = touches.first { mostraBrilho(t.location(in: self)) }
-    }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesEnded(touches, with: event)
-        escondeBrilho()
-    }
-
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesCancelled(touches, with: event)
-        escondeBrilho()
-    }
+    // MARK: brilho que segue o dedo
 
     func mostraBrilho(_ p: CGPoint) {
         CATransaction.begin()

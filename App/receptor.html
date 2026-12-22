@@ -35,11 +35,10 @@
   #cursor { position: fixed; left: 0; top: 0; width: 0; height: 0; display: none; z-index: 2; pointer-events: none; will-change: transform; }
   #cursor svg { position: absolute; transform-origin: 0 0; transition: transform .12s; filter: drop-shadow(0 1.5px 2px rgba(0,0,0,.35)); }
   #cursor.apertado svg { transform: scale(.86); }
-  #info { position: fixed; top: 10px; right: 10px; padding: 7px 11px; border-radius: 12px; display: none; cursor: pointer; z-index: 3;
+  #info { position: fixed; bottom: 12px; left: 12px; padding: 7px 11px; border-radius: 12px; display: none; cursor: pointer; z-index: 3;
     font: 600 12px/1.35 ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: #fff;
     background: rgba(20,20,28,.55); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid rgba(255,255,255,.2); }
-  #info.escondido { opacity: .0; }
-  #info.escondido:hover { opacity: .6; }
+  #info.escondido { display: none !important; }
   #aviso { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); padding: 10px 16px; border-radius: 14px; display: none; z-index: 3;
     background: rgba(20,20,28,.7); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid rgba(255,255,255,.2); font-size: 14px; }
 </style>
@@ -68,8 +67,8 @@
 "use strict";
 // Protocolo (iPhone → navegador), binário: [u8 tipo][f64 tempo em ms no relógio do iPhone][dados]
 //   1 = configuração H.264 (avcC), 2 = quadro-chave (AVCC), 3 = quadro (AVCC), 4 = JPEG
-// Texto (JSON): {t:"info",w,h} {t:"ok"} {t:"erro",m} {t:"p",a,s} {t:"c",x,y,f,p} (cursor de 0 a 1)
-// Navegador → iPhone (JSON): {t:"ola",codigo,modo:"h264"|"jpeg"} {t:"p",a} {t:"chave"}
+// Texto (JSON): {t:"info",w,h} {t:"ok"} {t:"erro",m} {t:"p",a,s} {t:"c",x,y,f,p} (cursor de 0 a 1) {t:"m",cap,fps,taxa} (medidas do iPhone)
+// Navegador → iPhone (JSON): {t:"ola",codigo,modo:"h264"|"jpeg"} {t:"p",a} {t:"chave"} {t:"k"} (mantém o Wi‑Fi do iPhone acordado)
 const $ = s => document.querySelector(s);
 const caixas = [...document.querySelectorAll(".digitos input")];
 const estado = $("#estado"), tela = $("#tela"), info = $("#info"), aviso = $("#aviso"), cursor = $("#cursor");
@@ -79,7 +78,7 @@ const urlWS = `ws://${location.hostname}:${portaWS}`;
 
 // Qual caminho de vídeo este navegador aguenta
 const temWebCodecs = window.isSecureContext && "VideoDecoder" in window;
-const temMSE = "MediaSource" in window && MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E028"');
+const temMSE = "MediaSource" in window && MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028"');
 let modo = params.get("modo") || (temWebCodecs ? "webcodecs" : temMSE ? "mse" : "jpeg");
 
 let ws = null, codigo = sessionStorage.getItem("deskos-codigo") || "", pareado = false;
@@ -134,16 +133,20 @@ function texto(m) {
     $("#entrada").style.display = "none"; $("#fundo").style.display = "none";
     tela.style.display = "block"; info.style.display = "block"; esconde(aviso);
     preparaVideo(); sincroniza();
+    if (!document.fullscreenElement) { mostraAviso("Dois cliques: tela cheia · Tecla I: medidas"); setTimeout(() => esconde(aviso), 4000); }
   } else if (m.t === "erro") {
     sessionStorage.removeItem("deskos-codigo"); codigo = "";
     mostraEstado(m.m || "Código errado", true); limpaCaixas();
   } else if (m.t === "c") {
-    mostraCursor(m);
+    ultimaMensagem = performance.now(); mostraCursor(m);
+  } else if (m.t === "m") {
+    medidas = m;
   } else if (m.t === "p") {
-    const agora = performance.now();
-    const rtt = agora - m.a;
-    const novo = m.s - (m.a + rtt / 2);
-    offset = temOffset ? offset * 0.8 + novo * 0.2 : novo; temOffset = true;
+    // acerta os relógios pela resposta mais rápida dos últimos 30 s: as lentas entortam a conta
+    const agora = performance.now(), rtt = agora - m.a;
+    pings.push({ quando: agora, rtt, dif: m.s - (m.a + rtt / 2) });
+    while (pings.length > 30) pings.shift();
+    offset = pings.reduce((a, b) => b.rtt < a.rtt ? b : a).dif; temOffset = true;
   }
 }
 // ---------- cursor: desenhado aqui, chega antes do vídeo ----------
@@ -152,7 +155,8 @@ const FORMAS = {
   texto: '<svg width="14" height="24" viewBox="0 0 14 24" style="left:-7px;top:-12px"><path d="M3 2h8M7 2v20M3 22h8" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round"/><path d="M3 2h8M7 2v20M3 22h8" fill="none" stroke="#111" stroke-width="1.8" stroke-linecap="round"/></svg>',
   redimensiona: '<svg width="24" height="24" viewBox="0 0 24 24" style="left:-12px;top:-12px"><path d="M5 5l14 14M5 5v6M5 5h6M19 19v-6M19 19h-6" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 5l14 14M5 5v6M5 5h6M19 19v-6M19 19h-6" fill="none" stroke="#111" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 };
-let formaAtual = "", ultimoCursor = null;
+let formaAtual = "", ultimoCursor = null, medidas = null, animando = 0, cx = null, cy = null, tCursor = 0;
+const pings = [];
 function mostraCursor(m) {
   ultimoCursor = m;
   if (m.f !== formaAtual) { formaAtual = m.f; cursor.innerHTML = FORMAS[m.f] || FORMAS.seta; }
@@ -162,12 +166,28 @@ function mostraCursor(m) {
   const w = W / H > proporcao ? H * proporcao : W, h = w / proporcao;
   const x = (W - w) / 2 + m.x * w, y = (H - h) / 2 + m.y * h;
   const escala = Math.max(0.8, Math.min(1.6, h / 720));
-  cursor.style.transform = `translate(${x}px, ${y}px) scale(${escala})`;
+  alvoCursor = { x, y, escala };
   cursor.style.display = pareado ? "block" : "none";
+  // clicou: vai direto ao ponto. Andando: desliza até ele, para o Wi‑Fi irregular não dar trancos.
+  if (cx == null || m.p) { cx = x; cy = y; }
+  if (!animando) { tCursor = performance.now(); animando = requestAnimationFrame(passoCursor); }
+}
+let alvoCursor = null;
+function passoCursor(t) {
+  const dt = Math.max(1, Math.min(50, t - tCursor)); tCursor = t;
+  const k = 1 - Math.exp(-dt / 14);
+  cx += (alvoCursor.x - cx) * k; cy += (alvoCursor.y - cy) * k;
+  const chegou = Math.abs(alvoCursor.x - cx) + Math.abs(alvoCursor.y - cy) < 0.3;
+  if (chegou) { cx = alvoCursor.x; cy = alvoCursor.y; }
+  cursor.style.transform = `translate(${cx}px, ${cy}px) scale(${alvoCursor.escala})`;
+  animando = chegou ? 0 : requestAnimationFrame(passoCursor);
 }
 addEventListener("resize", () => ultimoCursor && mostraCursor(ultimoCursor));
 
 function sincroniza() { if (pareado) { envia({ t: "p", a: performance.now() }); setTimeout(sincroniza, 1000); } }
+// Sem tráfego, o Wi‑Fi do iPhone cochila e as respostas atrasam até 100 ms. Durante o uso, um toque leve o mantém acordado.
+let ultimaMensagem = 0;
+setInterval(() => { if (pareado && performance.now() - ultimaMensagem < 3000) envia({ t: "k" }); }, 40);
 function mostraAviso(t) { aviso.textContent = t; aviso.style.display = "block"; }
 function esconde(el) { el.style.display = "none"; }
 
@@ -175,6 +195,7 @@ function binario(buf) {
   const v = new DataView(buf);
   const tipo = v.getUint8(0), tempo = v.getFloat64(1);
   const dados = new Uint8Array(buf, 9);
+  ultimaMensagem = performance.now();
   recebidos++; bytesSeg += buf.byteLength;
   if (tipo === 1) video.config(dados);
   else if (tipo === 2 || tipo === 3) video.quadro(dados, tipo === 2, tempo);
@@ -227,6 +248,7 @@ class ViaWebCodecs {
   fecha() { if (this.dec) try { this.dec.close(); } catch (e) {} }
 }
 
+const PASSO = 500; // 1/60 s na escala do MP4
 // H.264 → fMP4 → Media Source. Funciona em http comum (sem contexto seguro).
 class ViaMSE {
   constructor() {
@@ -253,7 +275,7 @@ class ViaMSE {
     // "sequence": cada quadro vem logo depois do anterior, sem buracos. Assim o MSE
     // nunca vê descontinuidade (que o faria jogar quadros fora até o próximo quadro-chave).
     this.sb.mode = "sequence";
-    this.sb.addEventListener("updateend", () => this.bombeia());
+    this.sb.addEventListener("updateend", () => { this.bombeia(); this.alcanca(); });
     this.fila.unshift(MP4.init(this.avcc, largura, altura));
     this.bombeia();
   }
@@ -271,7 +293,7 @@ class ViaMSE {
     const i = this.n++;
     this.tempos.set(i, tempo);
     this.tempos.delete(i - 300);
-    this.fila.push(MP4.fragmento(this.seq++, i * 1000, 1000, chave, d));
+    this.fila.push(MP4.fragmento(this.seq++, i * PASSO, PASSO, chave, d));
     if (this.fila.length > 30) { this.fila = this.fila.filter((_, i) => i === 0); this.esperaChave = true; envia({ t: "chave" }); }
     this.bombeia();
   }
@@ -292,12 +314,12 @@ class ViaMSE {
     const fim = b.end(b.length - 1);
     if (this.el.paused) this.el.play().catch(() => {});
     const folga = fim - this.el.currentTime;
-    if (folga > 0.25) this.el.currentTime = fim - 0.04;         // ficou para trás: pula para o fim
-    else if (folga > 0.1) this.el.playbackRate = 1.15;          // um pouco atrás: acelera de leve
-    else this.el.playbackRate = 1;
+    if (this.el.seeking) return;
+    if (folga > 0.2) this.el.currentTime = fim - 0.02;          // ficou para trás: pula para o fim
+    else this.el.playbackRate = folga > 0.05 ? 1.5 : 1;         // um pouco atrás: acelera até alcançar
     if (fim - b.start(0) > 20 && !this.sb.updating) this.sb.remove(0, fim - 5);
   }
-  tempoEm(segundos) { return this.tempos.get(Math.round(segundos * 30)); }
+  tempoEm(segundos) { return this.tempos.get(Math.round(segundos * 60)); }
   jpeg() {}
   fecha() { clearInterval(this.vigia); try { this.el.removeAttribute("src"); this.el.load(); } catch (e) {} }
 }
@@ -330,7 +352,7 @@ const MP4 = (() => {
   };
   const cheia = (tipo, versao, flags, ...partes) => caixa(tipo, [versao, ...u32(flags).slice(1)], ...partes);
   const matriz = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000].flatMap(u32);
-  const ESCALA = 30000; // 1 quadro = 1000 unidades = 1/30 s exato
+  const ESCALA = 30000; // 1 quadro = 500 unidades = 1/60 s exato
   function init(avcc, w, h) {
     const ftyp = caixa("ftyp", txt("isom"), u32(512), txt("isom"), txt("iso5"), txt("avc1"), txt("mp41"));
     const mvhd = cheia("mvhd", 0, 0, u32(0), u32(0), u32(ESCALA), u32(0), u32(0x10000), u16(0x100), u16(0), u32(0), u32(0), matriz, new Array(24).fill(0), u32(2));
@@ -368,10 +390,11 @@ setInterval(() => {
   fps = Math.round(quadros / s); kbps = Math.round(bytesSeg * 8 / 1000 / s);
   quadros = 0; bytesSeg = 0; ultimoSeg = agora;
   const nomes = { webcodecs: "H.264", mse: "H.264", jpeg: "JPEG" };
-  info.textContent = `${fps} fps · ${atraso == null ? "—" : Math.max(0, Math.round(atraso)) + " ms"} · ${nomes[modo]} · ${(kbps / 1000).toFixed(1)} Mb/s`;
+  const parada = fps === 0 && agora - ultimaMensagem > 1000;
+  info.textContent = (parada ? "imagem parada" : `${fps} fps`) + ` · ${largura}×${altura}` + (medidas ? ` · captura ${medidas.cap} ms` : "") + ` · ${atraso == null ? "—" : Math.max(0, Math.round(atraso)) + " ms"} · ${nomes[modo]} · ${(kbps / 1000).toFixed(1)} Mb/s`;
 }, 1000);
 function alternaInfo() { info.classList.toggle("escondido"); localStorage.setItem("deskos-info", info.classList.contains("escondido") ? "0" : "1"); }
-if (localStorage.getItem("deskos-info") === "0") info.classList.add("escondido");
+if (localStorage.getItem("deskos-info") !== "1") info.classList.add("escondido");
 info.addEventListener("click", alternaInfo);
 document.addEventListener("keydown", e => { if (pareado && (e.key === "i" || e.key === "I")) alternaInfo(); });
 tela.addEventListener("dblclick", () => {
