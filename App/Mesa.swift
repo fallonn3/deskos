@@ -10,11 +10,11 @@ enum FaseArrasto { case comeca, muda, termina }
 
 /// Para onde vai o que se digita.
 enum Foco: Equatable {
-    case endereco(UUID), web(UUID), nota(UUID), busca
+    case endereco(UUID), web(UUID), nota(UUID), loja(UUID), busca
 
     var janela: UUID? {
         switch self {
-        case .endereco(let id), .web(let id), .nota(let id): return id
+        case .endereco(let id), .web(let id), .nota(let id), .loja(let id): return id
         case .busca: return nil
         }
     }
@@ -78,6 +78,7 @@ struct ResultadoBusca: Identifiable {
     let detalhe: String
     let simbolo: String
     let app: AppID?
+    var web: AppWeb?
     let acao: () -> Void
 }
 
@@ -111,7 +112,7 @@ final class Mesa {
     var buscaIndice = 0
     var avisos: [Aviso] = []
     var telaCheia: UUID?
-    var pulando: AppID?
+    var pulando: String?
     var recuoEsquerdo: CGFloat = 0
     var recuoDireito: CGFloat = 0
     var versaoArquivos = 0
@@ -573,7 +574,8 @@ final class Mesa {
     func focoMudou(_ antigo: Foco?) {
         guard antigo != foco else { return }
         if foco != nil {
-            captura?.mostra(true)
+            // digitando no teclado do PC: o do iPhone só atrapalharia
+            if !(telaVirtual && Transmissao.shared.pcNoComando) { captura?.mostra(true) }
         } else if modo == .toque {
             captura?.mostra(false)
         }
@@ -598,6 +600,8 @@ final class Mesa {
             n.endereco += texto
         case .web(let id):
             janela(id)?.navegador?.atual.digita(texto)
+        case .loja:
+            Loja.shared.texto += texto
         case .nota(let id):
             guard let j = janela(id) else { return }
             let nota = j.notaAtual ?? novaNota(em: j)
@@ -620,6 +624,8 @@ final class Mesa {
             if n.selecionado { n.endereco = ""; n.selecionado = false } else if !n.endereco.isEmpty { n.endereco.removeLast() }
         case .web(let id):
             janela(id)?.navegador?.atual.apaga()
+        case .loja:
+            if !Loja.shared.texto.isEmpty { Loja.shared.texto.removeLast() }
         case .nota(let id):
             guard let nota = janela(id)?.notaAtual else { return }
             notas.edita(nota) { if !$0.isEmpty { $0.removeLast() } }
@@ -640,6 +646,9 @@ final class Mesa {
             foco = nil
         case .web(let id):
             janela(id)?.navegador?.atual.enter()
+        case .loja:
+            if let site = Loja.shared.siteDigitado, !Loja.shared.tem(site) { Loja.shared.instala(site); Loja.shared.texto = "" }
+            foco = nil
         case .nota:
             digitaNaNota("\n")
         case nil:
@@ -672,14 +681,39 @@ final class Mesa {
             break
         }
         guard cmd else { return false }
-        switch k.charactersIgnoringModifiers.lowercased() {
+        atalho(k.charactersIgnoringModifiers.lowercased(), ctrl: ctrl)
+        return true
+    }
+
+    /// Teclas sem letra vindas do teclado do computador (navegador ou DeskOS para PC).
+    func teclaPC(_ nome: String) {
+        mexeu()
+        switch nome {
+        case "Enter": enter()
+        case "Backspace": apaga()
+        case "Escape":
+            if case .web(let id) = foco, menu == nil, !buscaAberta, telaCheia == nil { janela(id)?.navegador?.atual.especial(nome) } else { esc() }
+        case "ArrowUp" where buscaAberta: buscaIndice = max(0, buscaIndice - 1)
+        case "ArrowDown" where buscaAberta: buscaIndice = min(max(0, resultados.count - 1), buscaIndice + 1)
+        default: frente?.navegador?.atual.especial(nome)
+        }
+    }
+
+    /// Cursor posto direto num ponto (mouse do computador).
+    func poeCursor(_ p: CGPoint) {
+        moveCursor(CGSize(width: p.x - cursor.x, height: p.y - cursor.y))
+    }
+
+    func atalho(_ letra: String, ctrl: Bool = false) {
+        mexeu()
+        switch letra {
         case "t": novaAba()
-        case "n": novaJanela(frente?.app ?? .navegador)
+        case "n": novaJanela(frente?.app == .web ? .navegador : frente?.app ?? .navegador)
         case "w": fechaAbaOuJanela()
         case "l": if let j = frente, j.app == .navegador { focaEndereco(j) }
         case "k", " ": alternaBusca()
         case "m": if let j = frente { minimiza(j) }
-        case "q": if let app = frente?.app { fechaApp(app) }
+        case "q": if let j = frente { fechaApp(j) }
         case "r": frente?.navegador?.atual.web.reload()
         case ",": abre(.ajustes)
         case "`", "\t": proximaJanela()
@@ -688,7 +722,6 @@ final class Mesa {
         case "f" where ctrl: if let j = frente { alternaTelaCheia(j) }
         default: break
         }
-        return true
     }
 
     func esc() {
@@ -710,8 +743,9 @@ final class Mesa {
     }
 
     @discardableResult
-    func novaJanela(_ app: AppID, url: URL? = nil, animado: Bool = true) -> Janela {
-        let j = Janela(app: app, quadro: quadroInicial(app), url: url)
+    func novaJanela(_ app: AppID, url: URL? = nil, web: AppWeb? = nil, animado: Bool = true) -> Janela {
+        let j = Janela(app: app, quadro: quadroInicial(app), url: url, web: web)
+        Codificador.anota("abriu janela \(app.rawValue)")
         if app == .notas { j.notaAtual = notas.lista.first?.id }
         if animado {
             withAnimation(.spring(response: 0.38, dampingFraction: 0.84)) { janelas.append(j) }
@@ -768,8 +802,8 @@ final class Mesa {
         Haptica.leve()
     }
 
-    func fechaApp(_ app: AppID) {
-        for j in janelas where j.app == app { fecha(j) }
+    func fechaApp(_ dela: Janela) {
+        for j in janelas where j.chaveDock == dela.chaveDock { fecha(j) }
     }
 
     func fechaTudo() {
@@ -889,8 +923,8 @@ final class Mesa {
 
     var cursorOuDedo: CGPoint { modo == .cursor ? cursor : (sessao?.ultimo ?? cursor) }
 
-    func pontoDoDock(_ app: AppID) -> CGPoint {
-        if let q = alvos["dock-\(app.rawValue)"]?.quadro, q.width > 0 { return CGPoint(x: q.midX, y: q.midY) }
+    func pontoDoDock(_ chave: String) -> CGPoint {
+        if let q = alvos["dock-\(chave)"]?.quadro, q.width > 0 { return CGPoint(x: q.midX, y: q.midY) }
         return CGPoint(x: tamanho.width / 2, y: tamanho.height - 30)
     }
 
@@ -898,7 +932,7 @@ final class Mesa {
         menu = nil
         let doApp = janelas.filter { $0.app == app }
         if doApp.isEmpty {
-            pula(app)
+            pula(app.rawValue)
             novaJanela(app)
         } else if let visivel = doApp.last(where: { !$0.minimizada }) {
             traz(visivel)
@@ -909,8 +943,8 @@ final class Mesa {
         }
     }
 
-    func pula(_ app: AppID) {
-        withAnimation(.spring(response: 0.22, dampingFraction: 0.5)) { pulando = app }
+    func pula(_ chave: String) {
+        withAnimation(.spring(response: 0.22, dampingFraction: 0.5)) { pulando = chave }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
             withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) { Mesa.shared.pulando = nil }
         }
@@ -930,14 +964,14 @@ final class Mesa {
     // MARK: navegador
 
     func focaEndereco(_ j: Janela) {
-        guard let n = j.navegador else { return }
+        guard j.app == .navegador, let n = j.navegador else { return }
         n.endereco = n.atual.inicio ? "" : (n.atual.url?.absoluteString ?? "")
         n.selecionado = !n.endereco.isEmpty
         foco = .endereco(j.id)
     }
 
     func novaAba() {
-        if let j = frente, let n = j.navegador {
+        if let j = frente, j.app == .navegador, let n = j.navegador {
             withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { n.novaAba() }
             focaEndereco(j)
         } else {
@@ -1007,14 +1041,19 @@ final class Mesa {
     var resultados: [ResultadoBusca] {
         let q = busca.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else {
-            return AppID.allCases.map { app in
+            return AppID.doSistema.map { app in
                 ResultadoBusca(id: app.rawValue, titulo: app.nome, detalhe: "Aplicativo", simbolo: app.simbolo, app: app, acao: { Mesa.shared.abre(app) })
             }
         }
         let n = Mesa.normaliza(q)
         var r: [ResultadoBusca] = []
-        for app in AppID.allCases where Mesa.normaliza(app.nome).contains(n) {
+        for app in AppID.doSistema where Mesa.normaliza(app.nome).contains(n) {
             r.append(ResultadoBusca(id: app.rawValue, titulo: app.nome, detalhe: "Aplicativo", simbolo: app.simbolo, app: app, acao: { Mesa.shared.abre(app) }))
+        }
+        for a in (Loja.shared.instalados + Loja.catalogo.filter { !Loja.shared.tem($0) }).filter({ Mesa.normaliza($0.nome).contains(n) }).prefix(3) {
+            let tem = Loja.shared.tem(a)
+            r.append(ResultadoBusca(id: a.chave, titulo: a.nome, detalhe: tem ? "App instalado" : "Instalar da Loja", simbolo: "app.fill", app: nil, web: a,
+                                    acao: { tem ? Mesa.shared.abreWeb(a) : Loja.shared.instala(a) }))
         }
         for nota in notas.lista.filter({ Mesa.normaliza($0.texto).contains(n) }).prefix(3) {
             let id = nota.id

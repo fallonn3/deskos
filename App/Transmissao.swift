@@ -31,6 +31,12 @@ final class Transmissao {
     var conectados = 0
     var fps = 0
 
+    /// true logo depois de o mouse ou o teclado do computador mexer na mesa.
+    var pcNoComando: Bool { CACurrentMediaTime() - ultimoPC < 20 }
+    @ObservationIgnored private var ultimoPC: CFTimeInterval = -100
+    /// Códigos errados somando todas as conexões: contra quem fica tentando adivinhar.
+    @ObservationIgnored private var errosCodigo = 0
+    @ObservationIgnored private var fechadoAte: CFTimeInterval = 0
     @ObservationIgnored private var http: NWListener?
     @ObservationIgnored private var ws: NWListener?
     @ObservationIgnored private var clientes: [ObjectIdentifier: Cliente] = [:]
@@ -150,6 +156,11 @@ final class Transmissao {
                 corpo = Self.pagina
                 status = "200 OK"
                 tipo = "text/html; charset=utf-8"
+            } else if caminho == "/deskos.json" {
+                // o DeskOS para PC procura isto na rede para achar o iPhone sozinho
+                corpo = Data(#"{"app":"DeskOS","ws":8081,"controle":true}"#.utf8)
+                status = "200 OK"
+                tipo = "application/json"
             } else {
                 corpo = Data("Não encontrado".utf8)
                 status = "404 Not Found"
@@ -204,8 +215,18 @@ final class Transmissao {
     private func mensagem(_ m: [String: Any], de c: Cliente) {
         switch m["t"] as? String {
         case "ola":
+            guard CACurrentMediaTime() >= fechadoAte else {
+                c.envia(texto: ["t": "erro", "m": "Muitas tentativas. Espere 30 segundos."])
+                return
+            }
             guard (m["codigo"] as? String) == codigo else {
                 c.tentativas += 1
+                errosCodigo += 1
+                if errosCodigo >= 10 {
+                    errosCodigo = 0
+                    fechadoAte = CACurrentMediaTime() + 30
+                    codigo = String(format: "%04d", Int.random(in: 0...9999))
+                }
                 c.envia(texto: ["t": "erro", "m": "Código errado. Confira o código no iPhone."])
                 if c.tentativas >= 5 { c.conexao.cancel() }
                 Haptica.erro()
@@ -214,7 +235,8 @@ final class Transmissao {
             c.ok = true
             c.jpeg = (m["modo"] as? String) == "jpeg"
             c.precisaChave = true
-            c.envia(texto: ["t": "ok"])
+            errosCodigo = 0
+            c.envia(texto: ["t": "ok", "controle": true])
             c.envia(texto: Self.estadoCursor())
             mexeu()
             repete = true
@@ -228,7 +250,30 @@ final class Transmissao {
             repete = true
             codificador?.pedeChave()
         default:
-            break
+            if c.ok { comando(m) }
+        }
+    }
+
+    /// Mouse e teclado do computador. Só chega aqui quem digitou o código certo.
+    private func comando(_ m: [String: Any]) {
+        guard let tipo = m["t"] as? String, tipo != "k" else { return }
+        let mesa = Mesa.shared
+        guard mesa.telaVirtual, mesa.modo == .cursor else { return }
+        ultimoPC = CACurrentMediaTime()
+        if let x = m["x"] as? Double, let y = m["y"] as? Double, x.isFinite, y.isFinite {
+            mesa.poeCursor(CGPoint(x: x * mesa.tamanho.width, y: y * mesa.tamanho.height))
+        }
+        switch tipo {
+        case "dn": mesa.pressiona(mesa.cursor)
+        case "up": mesa.solta(mesa.cursor)
+        case "rc": mesa.cliqueDireito(mesa.cursor)
+        case "wh":
+            guard let dx = m["dx"] as? Double, let dy = m["dy"] as? Double, dx.isFinite, dy.isFinite else { return }
+            mesa.rola(mesa.cursor, CGSize(width: min(max(dx, -2000), 2000), height: min(max(dy, -2000), 2000)))
+        case "tx": if let s = m["s"] as? String { mesa.digita(String(s.prefix(5000))) }
+        case "kb": if let k = m["k"] as? String { mesa.teclaPC(k) }
+        case "at": if let k = m["k"] as? String { mesa.atalho(k, ctrl: (m["c"] as? Bool) ?? false) }
+        default: break
         }
     }
 

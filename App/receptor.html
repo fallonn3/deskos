@@ -61,7 +61,7 @@
 </div>
 <div id="tela"></div>
 <div id="cursor"></div>
-<div id="info" title="Clique para esconder (tecla I)"></div>
+<div id="info" title="Clique para esconder"></div>
 <div id="aviso"></div>
 <script>
 "use strict";
@@ -74,7 +74,9 @@ const caixas = [...document.querySelectorAll(".digitos input")];
 const estado = $("#estado"), tela = $("#tela"), info = $("#info"), aviso = $("#aviso"), cursor = $("#cursor");
 const params = new URLSearchParams(location.search);
 const portaWS = params.get("ws") || (Number(location.port || 80) + 1);
-const urlWS = `ws://${location.hostname}:${portaWS}`;
+// O DeskOS para PC abre esta página a partir dele mesmo e diz aqui onde está o iPhone.
+const noApp = params.has("ip");
+const urlWS = `ws://${params.get("ip") || location.hostname}:${portaWS}`;
 
 // Qual caminho de vídeo este navegador aguenta
 const temWebCodecs = window.isSecureContext && "VideoDecoder" in window;
@@ -129,11 +131,12 @@ function entra() {
 function texto(m) {
   if (m.t === "info") { largura = m.w; altura = m.h; }
   else if (m.t === "ok") {
-    pareado = true; sessionStorage.setItem("deskos-codigo", codigo);
+    pareado = true; controle = !!m.controle; sessionStorage.setItem("deskos-codigo", codigo);
     $("#entrada").style.display = "none"; $("#fundo").style.display = "none";
     tela.style.display = "block"; info.style.display = "block"; esconde(aviso);
     preparaVideo(); sincroniza();
-    if (!document.fullscreenElement) { mostraAviso("Dois cliques: tela cheia · Tecla I: medidas"); setTimeout(() => esconde(aviso), 4000); }
+    if (controle) campo.focus({ preventScroll: true });
+    if (!document.fullscreenElement) { mostraAviso(controle ? "Mouse e teclado daqui já funcionam na mesa · F11: tela cheia · F2: medidas" : "Dois cliques: tela cheia · Tecla I: medidas"); setTimeout(() => esconde(aviso), 4000); }
   } else if (m.t === "erro") {
     sessionStorage.removeItem("deskos-codigo"); codigo = "";
     mostraEstado(m.m || "Código errado", true); limpaCaixas();
@@ -158,6 +161,8 @@ const FORMAS = {
 let formaAtual = "", ultimoCursor = null, medidas = null, animando = 0, cx = null, cy = null, tCursor = 0;
 const pings = [];
 function mostraCursor(m) {
+  // o mouse daqui manda: a posição que volta do iPhone chega atrasada e puxaria o cursor para trás
+  if (ultimoCursor && performance.now() - mouseLocal < 600) m = { ...m, x: ultimoCursor.x, y: ultimoCursor.y };
   ultimoCursor = m;
   if (m.f !== formaAtual) { formaAtual = m.f; cursor.innerHTML = FORMAS[m.f] || FORMAS.seta; }
   cursor.classList.toggle("apertado", !!m.p);
@@ -169,7 +174,7 @@ function mostraCursor(m) {
   alvoCursor = { x, y, escala };
   cursor.style.display = pareado ? "block" : "none";
   // clicou: vai direto ao ponto. Andando: desliza até ele, para o Wi‑Fi irregular não dar trancos.
-  if (cx == null || m.p) { cx = x; cy = y; }
+  if (cx == null || m.p || performance.now() - mouseLocal < 60) { cx = x; cy = y; }
   if (!animando) { tCursor = performance.now(); animando = requestAnimationFrame(passoCursor); }
 }
 let alvoCursor = null;
@@ -183,6 +188,82 @@ function passoCursor(t) {
   animando = chegou ? 0 : requestAnimationFrame(passoCursor);
 }
 addEventListener("resize", () => ultimoCursor && mostraCursor(ultimoCursor));
+
+// ---------- mouse e teclado deste computador ----------
+let controle = false, mouseLocal = -1e9, movePendente = null, botao = false;
+function ponto(e) {
+  const W = innerWidth, H = innerHeight, r = largura / altura;
+  const w = W / H > r ? H * r : W, h = w / r;
+  return { x: Math.min(1, Math.max(0, (e.clientX - (W - w) / 2) / w)), y: Math.min(1, Math.max(0, (e.clientY - (H - h) / 2) / h)) };
+}
+function moveLocal(p) {
+  mouseLocal = performance.now();
+  mostraCursorEm(p);
+}
+function mostraCursorEm(p) {
+  const base = ultimoCursor || { f: "seta", p: false };
+  ultimoCursor = { ...base, ...p }; mostraCursor(ultimoCursor);
+}
+function mandaMove() { if (movePendente) { envia({ t: "mv", ...movePendente }); movePendente = null; } }
+tela.addEventListener("pointermove", e => {
+  if (!controle || e.pointerType === "touch") return;
+  const p = ponto(e);
+  if (!movePendente) requestAnimationFrame(mandaMove);
+  movePendente = p; moveLocal(p);
+});
+tela.addEventListener("pointerdown", e => {
+  if (!controle) return;
+  const p = ponto(e); movePendente = null; moveLocal(p);
+  if (e.button === 0) { botao = true; try { tela.setPointerCapture(e.pointerId); } catch (_) {} envia({ t: "dn", ...p }); }
+  else if (e.button === 2) envia({ t: "rc", ...p });
+});
+function soltou(e) {
+  if (!botao) return;
+  botao = false; mandaMove(); envia({ t: "up", ...(e.type === "pointerup" ? ponto(e) : {}) });
+}
+tela.addEventListener("pointerup", e => { if (e.button === 0) soltou(e); });
+tela.addEventListener("pointercancel", soltou);
+tela.addEventListener("contextmenu", e => { if (controle) e.preventDefault(); });
+let rodaX = 0, rodaY = 0, rodando = false;
+tela.addEventListener("wheel", e => {
+  if (!controle) return;
+  e.preventDefault();
+  if (e.ctrlKey) return;
+  const u = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? innerHeight : 1;
+  rodaX += e.deltaX * u; rodaY += e.deltaY * u;
+  if (!rodando) { rodando = true; requestAnimationFrame(passoRoda); }
+}, { passive: false });
+// a roda do mouse dá saltos: espalha cada um em alguns quadros
+function passoRoda() {
+  const f = 0.35, dx = Math.abs(rodaX) < 1 ? rodaX : rodaX * f, dy = Math.abs(rodaY) < 1 ? rodaY : rodaY * f;
+  rodaX -= dx; rodaY -= dy;
+  if (dx || dy) envia({ t: "wh", dx, dy });
+  rodando = !!(rodaX || rodaY);
+  if (rodando) requestAnimationFrame(passoRoda);
+}
+const ESPECIAIS = new Set(["Enter", "Backspace", "Escape", "Tab", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
+document.addEventListener("keydown", e => {
+  if (!pareado || !controle || e.isComposing || e.key === "Dead") return;
+  if (e.key === "F11" || e.key === "F12" || e.altKey && !e.ctrlKey) return;
+  if (e.ctrlKey && !e.altKey || e.metaKey) { // Ctrl no PC faz o papel do ⌘
+    const k = e.key.toLowerCase();
+    if (k === "v") return; // cola pelo evento paste
+    if (k === "i" && e.shiftKey) return;
+    if (k.length === 1) { e.preventDefault(); envia({ t: "at", k, c: e.shiftKey }); }
+    return;
+  }
+  if (ESPECIAIS.has(e.key)) { e.preventDefault(); envia({ t: "kb", k: e.key }); }
+  else if (e.key.length === 1) { e.preventDefault(); envia({ t: "tx", s: e.key }); }
+});
+// acentos (´ + a) chegam prontos pelo campo escondido
+const campo = document.createElement("textarea");
+campo.setAttribute("aria-hidden", "true"); campo.tabIndex = -1; campo.autocomplete = "off";
+campo.style.cssText = "position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0;border:0;padding:0;resize:none";
+document.body.appendChild(campo);
+campo.addEventListener("input", e => { if (!e.isComposing && campo.value) { envia({ t: "tx", s: campo.value }); campo.value = ""; } });
+campo.addEventListener("compositionend", () => { if (campo.value) { envia({ t: "tx", s: campo.value }); campo.value = ""; } });
+document.addEventListener("paste", e => { if (pareado && controle) { e.preventDefault(); const s = e.clipboardData.getData("text"); if (s) envia({ t: "tx", s }); } });
+tela.addEventListener("pointerup", () => { if (controle) campo.focus({ preventScroll: true }); });
 
 function sincroniza() { if (pareado) { envia({ t: "p", a: performance.now() }); setTimeout(sincroniza, 1000); } }
 // Sem tráfego, o Wi‑Fi do iPhone cochila e as respostas atrasam até 100 ms. Durante o uso, um toque leve o mantém acordado.
@@ -241,7 +322,8 @@ class ViaWebCodecs {
     this.esperaChave = false;
     const ts = Math.round(tempo * 1000);
     this.tempos.set(ts, tempo);
-    if (this.dec.decodeQueueSize > 4 && !chave) return; // atrasou: pula até alcançar
+    // atrasou: recomeça num quadro inteiro (pular quadros soltos quebraria a imagem em blocos)
+    if (this.dec.decodeQueueSize > 12 && !chave) { this.esperaChave = true; envia({ t: "chave" }); return; }
     this.dec.decode(new EncodedVideoChunk({ type: chave ? "key" : "delta", timestamp: ts, data: d }));
   }
   jpeg() {}
@@ -403,8 +485,9 @@ setInterval(() => {
 function alternaInfo() { info.classList.toggle("escondido"); localStorage.setItem("deskos-info", info.classList.contains("escondido") ? "0" : "1"); }
 if (localStorage.getItem("deskos-info") !== "1") info.classList.add("escondido");
 info.addEventListener("click", alternaInfo);
-document.addEventListener("keydown", e => { if (pareado && (e.key === "i" || e.key === "I")) alternaInfo(); });
+document.addEventListener("keydown", e => { if (pareado && (controle ? e.key === "F2" : e.key.toLowerCase() === "i")) alternaInfo(); });
 tela.addEventListener("dblclick", () => {
+  if (controle) return; // dois cliques pertencem à mesa
   const el = document.documentElement;
   if (document.fullscreenElement) document.exitFullscreen(); else (el.requestFullscreen || el.webkitRequestFullscreen || (() => {})).call(el);
 });

@@ -26,7 +26,7 @@ struct VistaJanela: View {
             .shadow(color: .black.opacity(ativa ? 0.4 : 0.2), radius: ativa ? 30 : 14, x: 0, y: ativa ? 16 : 6)
             .scaleEffect(janela.minimizada ? 0.1 : 1)
             .opacity(janela.minimizada ? 0 : 1)
-            .position(janela.minimizada ? mesa.pontoDoDock(janela.app) : CGPoint(x: q.midX, y: q.midY))
+            .position(janela.minimizada ? mesa.pontoDoDock(janela.chaveDock) : CGPoint(x: q.midX, y: q.midY))
             .transition(.scale(scale: 0.9).combined(with: .opacity))
             .allowsHitTesting(!janela.minimizada)
     }
@@ -46,6 +46,10 @@ struct ConteudoJanela: View {
             VistaNotas(janela: janela, ativa: ativa)
         case .calculadora:
             if let c = janela.calculadora { VistaCalculadora(janela: janela, calc: c, ativa: ativa) }
+        case .loja:
+            VistaLoja(janela: janela, ativa: ativa)
+        case .web:
+            if let n = janela.navegador { VistaAppWeb(janela: janela, nav: n, ativa: ativa) }
         case .ajustes:
             VistaAjustes(janela: janela, ativa: ativa)
         }

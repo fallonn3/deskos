@@ -17,6 +17,7 @@ extension Mesa {
             ItemMenu(titulo: "Organizar janelas", acao: { Mesa.shared.organiza() }),
             ItemMenu(titulo: "Buscar…", atalho: "⌘K", acao: { Mesa.shared.alternaBusca() }),
             .linha,
+            ItemMenu(titulo: "Instalar apps…", acao: { Mesa.shared.abre(.loja) }),
             ItemMenu(titulo: "Ajustes…", atalho: "⌘,", acao: { Mesa.shared.abre(.ajustes) }),
         ]
         withAnimation(.easeOut(duration: 0.12)) { menu = MenuAberto(id: "contexto", origem: p, itens: itens) }
@@ -54,10 +55,10 @@ extension Mesa {
                 return [ItemMenu(titulo: "Ajustes…", atalho: "⌘,", acao: { m.abre(.ajustes) })]
             }
             return [
-                ItemMenu(titulo: "Sobre \(j.app.nome)", acao: { m.avisa(j.app.nome, "Parte do DeskOS 1.0.", simbolo: j.app.simbolo) }),
+                ItemMenu(titulo: "Sobre \(j.nome)", acao: { m.avisa(j.nome, j.appWeb.map { "App da web: \($0.detalhe)." } ?? "Parte do DeskOS 1.0.", simbolo: j.app.simbolo) }),
                 .linha,
-                ItemMenu(titulo: "Esconder \(j.app.nome)", atalho: "⌘M", acao: { m.minimiza(j) }),
-                ItemMenu(titulo: "Encerrar \(j.app.nome)", atalho: "⌘Q", acao: { m.fechaApp(j.app) }),
+                ItemMenu(titulo: "Esconder \(j.nome)", atalho: "⌘M", acao: { m.minimiza(j) }),
+                ItemMenu(titulo: "Encerrar \(j.nome)", atalho: "⌘Q", acao: { m.fechaApp(j) }),
             ]
         case "barra-arquivo":
             switch j?.app {
@@ -127,6 +128,7 @@ extension Mesa {
     }
 
     func titulo(de j: Janela) -> String {
+        if let a = j.appWeb { return a.nome }
         if let n = j.navegador { return n.atual.inicio ? "Navegador" : n.atual.titulo }
         if j.app == .notas { return notas.nota(j.notaAtual)?.titulo ?? "Notas" }
         if let e = j.explorador { return e.titulo }

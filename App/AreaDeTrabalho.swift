@@ -11,6 +11,7 @@ struct AreaDeTrabalho: View {
                 PapelDeParede(indice: mesa.fundo)
                     .frame(width: g.size.width, height: g.size.height)
                     .alvo("fundo", nivel: 0, toque: { mesa.cliqueNoFundo() }, direito: { p in mesa.menuDeContexto(em: p) })
+                IconesMesa()
                 ForEach(mesa.janelas) { j in
                     VistaJanela(janela: j)
                 }
@@ -120,7 +121,7 @@ struct BarraDeMenus: View {
     var body: some View {
         HStack(spacing: 0) {
             ItemBarra(id: "barra-logo") { MarcaMini().frame(width: 15, height: 13) }
-            ItemBarra(id: "barra-app") { Text(mesa.frente?.app.nome ?? "DeskOS").fontWeight(.bold) }
+            ItemBarra(id: "barra-app") { Text(mesa.frente?.nome ?? "DeskOS").fontWeight(.bold) }
             ItemBarra(id: "barra-arquivo") { Text("Arquivo") }
             ItemBarra(id: "barra-janela") { Text("Janela") }
             if mesa.tamanho.width > 720 {
@@ -224,12 +225,12 @@ struct Dock: View {
 
     var body: some View {
         let tam = mesa.tamanhoIcone
-        let apps = AppID.allCases
+        let itens = ItemDock.visiveis(largura: mesa.tamanho.width, icone: tam)
         VStack(spacing: 0) {
             Spacer(minLength: 0)
             HStack(alignment: .bottom, spacing: 8) {
-                ForEach(Array(apps.enumerated()), id: \.element) { i, app in
-                    IconeDock(app: app, tamanho: tam * mesa.escalaDock(i, de: apps.count))
+                ForEach(Array(itens.enumerated()), id: \.element.id) { i, item in
+                    IconeDock(item: item, tamanho: tam * mesa.escalaDock(i, de: itens.count))
                 }
             }
             .padding(.horizontal, 9)
@@ -247,23 +248,53 @@ struct Dock: View {
     }
 }
 
+enum ItemDock: Identifiable {
+    case sistema(AppID), web(AppWeb)
+
+    var id: String {
+        switch self {
+        case .sistema(let a): return a.rawValue
+        case .web(let a): return a.chave
+        }
+    }
+
+    var nome: String {
+        switch self {
+        case .sistema(let a): return a.nome
+        case .web(let a): return a.nome
+        }
+    }
+
+    /// Os do sistema e quantos instalados couberem; o resto fica nos ícones da mesa e na busca.
+    @MainActor
+    static func visiveis(largura: CGFloat, icone: CGFloat) -> [ItemDock] {
+        let cabem = max(AppID.doSistema.count, Int((largura * 0.86) / (icone + 8)))
+        return AppID.doSistema.map { .sistema($0) } + Loja.shared.instalados.prefix(cabem - AppID.doSistema.count).map { .web($0) }
+    }
+}
+
 struct IconeDock: View {
-    let app: AppID
+    let item: ItemDock
     let tamanho: CGFloat
     let mesa = Mesa.shared
 
     var body: some View {
-        let aberto = mesa.janelas.contains { $0.app == app }
+        let aberto = mesa.janelas.contains { $0.chaveDock == item.id }
         VStack(spacing: 3) {
-            IconeApp(app: app, tamanho: tamanho)
-                .offset(y: mesa.pulando == app ? -tamanho * 0.4 : 0)
+            Group {
+                switch item {
+                case .sistema(let a): IconeApp(app: a, tamanho: tamanho)
+                case .web(let a): IconeWeb(app: a, tamanho: tamanho)
+                }
+            }
+                .offset(y: mesa.pulando == item.id ? -tamanho * 0.4 : 0)
             Circle()
                 .fill(Color.primary.opacity(aberto ? 0.7 : 0))
                 .frame(width: 4, height: 4)
         }
         .overlay(alignment: .top) {
-            if mesa.modo == .cursor && mesa.hover == "dock-\(app.rawValue)" {
-                Text(app.nome)
+            if mesa.modo == .cursor && mesa.hover == "dock-\(item.id)" {
+                Text(item.nome)
                     .font(.system(size: 12, weight: .medium))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
@@ -273,7 +304,14 @@ struct IconeDock: View {
                     .transition(.opacity)
             }
         }
-        .alvo("dock-\(app.rawValue)", nivel: 60, mantemFoco: true, teste: "dock-\(app.rawValue)", toque: { mesa.clicaDock(app) })
+        .alvo("dock-\(item.id)", nivel: 60, mantemFoco: true, teste: "dock-\(item.id)", toque: {
+            switch item {
+            case .sistema(let a): mesa.clicaDock(a)
+            case .web(let a): mesa.abreWeb(a)
+            }
+        }, direito: { p in
+            if case .web(let a) = item { mesa.menuDoAppWeb(a, em: CGPoint(x: p.x, y: p.y - 130)) }
+        })
     }
 }
 
@@ -508,7 +546,9 @@ struct LinhaResultado: View {
         let id = "busca-\(resultado.id)"
         let marcado = escolhido || mesa.hover == id
         HStack(spacing: 12) {
-            if let app = resultado.app {
+            if let web = resultado.web {
+                IconeWeb(app: web, tamanho: 28)
+            } else if let app = resultado.app {
                 IconeApp(app: app, tamanho: 28)
             } else {
                 Image(systemName: resultado.simbolo)

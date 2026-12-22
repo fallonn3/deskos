@@ -2,7 +2,10 @@ import SwiftUI
 import UIKit
 
 enum AppID: String, CaseIterable, Identifiable {
-    case navegador, arquivos, notas, calculadora, ajustes
+    case navegador, arquivos, notas, calculadora, loja, ajustes, web
+
+    /// Os que vêm com o DeskOS (`web` é a janela de um app instalado pela Loja).
+    static let doSistema: [AppID] = [.navegador, .arquivos, .notas, .calculadora, .loja, .ajustes]
 
     var id: String { rawValue }
 
@@ -12,7 +15,9 @@ enum AppID: String, CaseIterable, Identifiable {
         case .arquivos: return "Arquivos"
         case .notas: return "Notas"
         case .calculadora: return "Calculadora"
+        case .loja: return "Loja"
         case .ajustes: return "Ajustes"
+        case .web: return "App"
         }
     }
 
@@ -22,7 +27,9 @@ enum AppID: String, CaseIterable, Identifiable {
         case .arquivos: return "folder.fill"
         case .notas: return "square.and.pencil"
         case .calculadora: return "plus.forwardslash.minus"
+        case .loja: return "bag.fill"
         case .ajustes: return "gearshape.fill"
+        case .web: return "app.fill"
         }
     }
 
@@ -32,7 +39,9 @@ enum AppID: String, CaseIterable, Identifiable {
         case .arquivos: return [Color(hex: 0x7CCBFF), Color(hex: 0x2B8BEF)]
         case .notas: return [Color(hex: 0xFFE680), Color(hex: 0xFFC22E)]
         case .calculadora: return [Color(hex: 0x505056), Color(hex: 0x1D1D20)]
+        case .loja: return [Color(hex: 0xFFB35C), Color(hex: 0xF0641E)]
         case .ajustes: return [Color(hex: 0xB4B9C3), Color(hex: 0x6C727D)]
+        case .web: return [Color(hex: 0x6B8CFF), Color(hex: 0x3A4FE0)]
         }
     }
 
@@ -50,6 +59,8 @@ enum AppID: String, CaseIterable, Identifiable {
         case .arquivos: return cursor ? CGSize(width: 860, height: 540) : CGSize(width: 560, height: 280)
         case .notas: return cursor ? CGSize(width: 820, height: 560) : CGSize(width: 560, height: 280)
         case .calculadora: return CGSize(width: 240, height: 360)
+        case .loja: return cursor ? CGSize(width: 860, height: 620) : CGSize(width: 580, height: 300)
+        case .web: return cursor ? CGSize(width: 1080, height: 680) : CGSize(width: 640, height: 300)
         case .ajustes: return cursor ? CGSize(width: 640, height: 620) : CGSize(width: 480, height: 300)
         }
     }
@@ -61,6 +72,7 @@ enum AppID: String, CaseIterable, Identifiable {
         case .navegador: return CGSize(width: 380, height: 240)
         case .arquivos, .notas: return CGSize(width: 380, height: 220)
         case .calculadora: return CGSize(width: 240, height: 300)
+        case .loja, .web: return CGSize(width: 360, height: 240)
         case .ajustes: return CGSize(width: 360, height: 240)
         }
     }
@@ -71,6 +83,7 @@ enum AppID: String, CaseIterable, Identifiable {
 final class Janela: Identifiable {
     let id = UUID()
     let app: AppID
+    let appWeb: AppWeb?
     var quadro: CGRect
     var minimizada = false
     var maximizada = false
@@ -81,11 +94,16 @@ final class Janela: Identifiable {
     @ObservationIgnored var calculadora: Calculadora?
     @ObservationIgnored var explorador: Explorador?
 
-    init(app: AppID, quadro: CGRect, url: URL? = nil) {
+    var nome: String { appWeb?.nome ?? app.nome }
+    /// Ícone da Dock a que esta janela pertence.
+    var chaveDock: String { appWeb?.chave ?? app.rawValue }
+
+    init(app: AppID, quadro: CGRect, url: URL? = nil, web: AppWeb? = nil) {
         self.app = app
+        appWeb = web
         self.quadro = quadro
         switch app {
-        case .navegador: navegador = Navegador(janela: id, url: url)
+        case .navegador, .web: navegador = Navegador(janela: id, url: url)
         case .calculadora: calculadora = Calculadora()
         case .arquivos: explorador = Explorador()
         default: break

@@ -221,6 +221,68 @@ final class TestesTela: XCTestCase {
         for l in notas.split(separator: "\n").prefix(14) { print("TELA codificador:", l) }
     }
 
+    /// Loja no próprio iPhone: instalar põe o ícone na mesa e na Dock; abrir cria a janela.
+    func test9Loja() {
+        let app = abre(["DESK_APARENCIA": "1", "DESK_ABRE": "loja"])
+        sleep(3)
+        foto("23-loja")
+        toca(app, "loja-whatsapp")
+        sleep(2)
+        XCTAssertTrue(elemento(app, "dock-web-whatsapp").waitForExistence(timeout: 5), "não entrou na Dock")
+        XCTAssertTrue(elemento(app, "mesa-web-whatsapp").exists, "não entrou na mesa")
+        foto("24-loja-instalado")
+        toca(app, "dock-web-whatsapp")
+        sleep(6)
+        XCTAssertTrue(elemento(app, "titulo-web").exists, "a janela não abriu")
+        foto("25-app-web")
+    }
+
+    /// O teste faz o papel do PC: clica na Loja pela Dock e instala um app digitando na busca.
+    func testAComandoPC() {
+        let app = abre(["DESK_TRANSMITE": "1", "DESK_CODIGO": "1234", "DESK_INICIO": "1"], deitado: false)
+        sleep(4)
+        let feito = roda(60) { try await Self.comandaPeloPC() }
+        XCTAssertTrue(feito == true, "a conexão caiu")
+        let notas = (try? String(contentsOfFile: "/tmp/deskos-fotos/codificador.txt", encoding: .utf8)) ?? ""
+        XCTAssertTrue(notas.contains("abriu janela loja"), "o clique do PC não chegou na Dock")
+        XCTAssertTrue(notas.contains("instalou excalidraw"), "o teclado do PC não instalou")
+        XCTAssertTrue(notas.contains("abriu janela web"), "o app instalado não abriu")
+        _ = app
+    }
+
+    nonisolated static func comandaPeloPC() async throws -> Bool {
+        let t = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:8081")!)
+        t.maximumMessageSize = 8 << 20
+        t.resume()
+        // sem código, nada passa
+        try await t.send(.string(#"{"t":"at","k":"k"}"#))
+        try await t.send(.string(#"{"t":"ola","codigo":"1234","modo":"jpeg"}"#))
+        let ultimo = Caixa<Data>()
+        let leitor = Task { while let m = try? await t.receive() { if case .data(let d) = m, d.first == 4 { ultimo.valor = Data(d.dropFirst(9)) } } }
+        defer { leitor.cancel(); t.cancel(with: .goingAway, reason: nil) }
+        func manda(_ s: String, espera: Double = 0.25) async throws {
+            try await t.send(.string(s))
+            try await Task.sleep(for: .seconds(espera))
+        }
+        func guarda(_ nome: String) { try? ultimo.valor?.write(to: URL(fileURLWithPath: "/tmp/deskos-fotos/\(nome).jpg")) }
+        try await Task.sleep(for: .seconds(3))
+        // quinto ícone da Dock, numa mesa de 1440×810
+        try await manda(#"{"t":"mv","x":0.5646,"y":0.90}"#)
+        try await manda(#"{"t":"mv","x":0.5646,"y":0.95}"#)
+        try await manda(#"{"t":"dn","x":0.5646,"y":0.95}"#, espera: 0.1)
+        try await manda(#"{"t":"up","x":0.5646,"y":0.95}"#, espera: 2)
+        guarda("26-pc-loja")
+        for passo in 0..<2 {
+            try await manda(#"{"t":"at","k":"k"}"#, espera: 0.6)
+            for letra in "excali" { try await manda("{\"t\":\"tx\",\"s\":\"\(letra)\"}", espera: 0.05) }
+            try await Task.sleep(for: .seconds(1))
+            if passo == 0 { guarda("27-pc-busca") }
+            try await manda(#"{"t":"kb","k":"Enter"}"#, espera: passo == 0 ? 1.5 : 8)
+        }
+        guarda("28-pc-app-web")
+        return true
+    }
+
     /// Conecta como navegador, conta os pacotes por tipo e guarda um JPEG.
     nonisolated static func cliente(modo: String, segundos: Double) async throws -> String {
         let t = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:8081")!)

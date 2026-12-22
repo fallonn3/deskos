@@ -38,7 +38,9 @@ struct IconeApp: View {
         case .arquivos: ArtePasta(s: s)
         case .notas: ArteNotas(s: s)
         case .calculadora: ArteCalculadora(s: s)
+        case .loja: ArteLoja(s: s)
         case .ajustes: ArteAjustes(s: s)
+        case .web: EmptyView()
         }
     }
 }

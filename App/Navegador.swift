@@ -178,6 +178,13 @@ final class Aba: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate, WKD
     }
 
     func apaga() { web.evaluateJavaScript("window.__dk && __dk.apaga()", completionHandler: nil) }
+    /// Setas, Esc, Tab, Delete: só nomes desta lista chegam à página.
+    func especial(_ tecla: String) {
+        let codigos = ["ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39, "ArrowDown": 40, "Escape": 27, "Tab": 9, "Delete": 46, "Home": 36, "End": 35, "PageUp": 33, "PageDown": 34]
+        guard let c = codigos[tecla] else { return }
+        web.evaluateJavaScript("window.__dk && __dk.especial('\(tecla)', \(c))", completionHandler: nil)
+    }
+
     func enter() { web.evaluateJavaScript("window.__dk && __dk.enter()", completionHandler: nil) }
 
     // MARK: WKNavigationDelegate
@@ -221,6 +228,8 @@ final class Aba: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate, WKD
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let u = navigationAction.request.url, let n = navegador {
+            // janela de app da web não tem abas: o link abre nela mesma
+            if Mesa.shared.janela(n.janela)?.appWeb != nil { webView.load(navigationAction.request); return nil }
             withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { n.novaAba(u) }
         }
         return nil
@@ -304,6 +313,27 @@ final class Aba: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate, WKD
             a.value = a.value.slice(0, -1); a.dispatchEvent(new Event('input', { bubbles: true }));
           }
           a.dispatchEvent(new KeyboardEvent('keyup', o));
+        },
+        especial: function (k, c) {
+          var a = document.activeElement || document.body;
+          var o = { key: k, code: k, keyCode: c, which: c, bubbles: true, cancelable: true };
+          var segue = a.dispatchEvent(new KeyboardEvent('keydown', o));
+          a.dispatchEvent(new KeyboardEvent('keyup', o));
+          if (!segue) return;
+          var texto = editavel(a);
+          if (texto && (k === 'ArrowLeft' || k === 'ArrowRight' || k === 'Home' || k === 'End' || k === 'ArrowUp' || k === 'ArrowDown')) {
+            var frente = k === 'ArrowRight' || k === 'End' || k === 'ArrowDown', linha = k === 'Home' || k === 'End';
+            if (a.isContentEditable) { getSelection().modify('move', frente ? 'forward' : 'backward', linha ? 'lineboundary' : (k === 'ArrowUp' || k === 'ArrowDown') ? 'line' : 'character'); return; }
+            try { var n = linha || k === 'ArrowUp' || k === 'ArrowDown' ? (frente ? a.value.length : 0) : Math.max(0, a.selectionStart + (frente ? 1 : -1)); a.setSelectionRange(n, n); } catch (_) {}
+            return;
+          }
+          if (texto && k === 'Delete') { document.execCommand('forwardDelete'); return; }
+          if (texto) return;
+          var h = innerHeight * 0.85;
+          var d = { ArrowUp: -60, ArrowDown: 60, PageUp: -h, PageDown: h }[k];
+          if (d) window.scrollBy({ top: d, behavior: 'smooth' });
+          if (k === 'Home') window.scrollTo(0, 0);
+          if (k === 'End') window.scrollTo(0, document.documentElement.scrollHeight);
         },
         enter: function () {
           var a = document.activeElement;
