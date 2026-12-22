@@ -270,7 +270,7 @@ final class Mesa {
 
     func conectaVirtual(_ nome: String) {
         telaVirtual = true
-        conectaComo(nome, aviso: "A mesa está no navegador. Mantenha o DeskOS aberto no iPhone.")
+        conectaComo(nome, aviso: "A mesa está no computador. Mantenha o DeskOS aberto no iPhone.")
     }
 
     private func conectaComo(_ nome: String, aviso: String) {

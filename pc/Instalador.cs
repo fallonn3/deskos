@@ -10,11 +10,14 @@ namespace DeskOS
     /// Instala só para o usuário atual: não pede senha de administrador.
     static class Instalador
     {
-        const string Chave = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\DeskOS-PC";
-        static readonly string Pasta = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "DeskOS");
+        // nos testes tudo vai para uma pasta à parte, sem tocar na instalação de verdade
+        static readonly string Teste = Environment.GetEnvironmentVariable("DESKOS_DADOS");
+        static readonly string Chave = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\DeskOS-PC" + (Teste == null ? "" : "-teste");
+        static string Lugar(Environment.SpecialFolder p) => Teste == null ? Environment.GetFolderPath(p) : Directory.CreateDirectory(Path.Combine(Teste, p.ToString())).FullName;
+        static readonly string Pasta = Path.Combine(Lugar(Environment.SpecialFolder.LocalApplicationData), "Programs", "DeskOS");
         public static readonly string Exe = Path.Combine(Pasta, "DeskOS-PC.exe");
-        static readonly string Menu = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "DeskOS.lnk");
-        static readonly string Mesa = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "DeskOS.lnk");
+        static readonly string Menu = Path.Combine(Lugar(Environment.SpecialFolder.Programs), "DeskOS.lnk");
+        static readonly string Mesa = Path.Combine(Lugar(Environment.SpecialFolder.DesktopDirectory), "DeskOS.lnk");
 
         public static bool EstouInstalado =>
             string.Equals(Path.GetFullPath(Application.ExecutablePath), Path.GetFullPath(Exe), StringComparison.OrdinalIgnoreCase);
@@ -44,7 +47,7 @@ namespace DeskOS
 
         public static void Desinstala()
         {
-            if (MessageBox.Show("Remover o DeskOS para PC deste computador?", Programa.Nome, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            if (Teste == null && MessageBox.Show("Remover o DeskOS para PC deste computador?", Programa.Nome, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             FechaAberto();
             File.Delete(Menu);
             File.Delete(Mesa);
