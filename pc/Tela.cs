@@ -135,8 +135,21 @@ namespace DeskOS
                     if (ajustes.cheia && !cheia) TelaCheia(true);
                     break;
                 case "caiu": Acordado(false); break;
+                case "medidas": Anota(S("linha")); break;
                 case "cheia": TelaCheia(!cheia); break;
             }
+        }
+
+        /// Só números de desempenho, e só neste computador.
+        void Anota(string linha)
+        {
+            try
+            {
+                var f = new FileInfo(Path.Combine(Programa.Dados, "medidas.txt"));
+                if (f.Exists && f.Length > 300000) f.Delete();
+                File.AppendAllText(f.FullName, DateTime.Now.ToString("dd/MM HH:mm:ss ") + linha.Substring(0, Math.Min(linha.Length, 300)) + "\r\n");
+            }
+            catch { }
         }
 
         void Manda(object o) => web.CoreWebView2?.PostWebMessageAsJson(json.Serialize(o));

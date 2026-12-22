@@ -244,6 +244,7 @@ final class TestesTela: XCTestCase {
         let feito = roda(60) { try await Self.comandaPeloPC() }
         XCTAssertTrue(feito == true, "a conexão caiu")
         let notas = (try? String(contentsOfFile: "/tmp/deskos-fotos/codificador.txt", encoding: .utf8)) ?? ""
+        for l in notas.split(separator: "\n") where l.contains("compara") || l.contains("captura") { print("TELA", l) }
         XCTAssertTrue(notas.contains("abriu janela loja"), "o clique do PC não chegou na Dock")
         XCTAssertTrue(notas.contains("instalou excalidraw"), "o teclado do PC não instalou")
         XCTAssertTrue(notas.contains("abriu janela web"), "o app instalado não abriu")
@@ -256,7 +257,7 @@ final class TestesTela: XCTestCase {
         t.resume()
         // sem código, nada passa
         try await t.send(.string(#"{"t":"at","k":"k"}"#))
-        try await t.send(.string(#"{"t":"ola","codigo":"1234","modo":"jpeg"}"#))
+        try await t.send(.string(#"{"t":"ola","codigo":"1234","modo":"jpeg","medir":true}"#))
         let ultimo = Caixa<Data>()
         let leitor = Task { while let m = try? await t.receive() { if case .data(let d) = m, d.first == 4 { ultimo.valor = Data(d.dropFirst(9)) } } }
         defer { leitor.cancel(); t.cancel(with: .goingAway, reason: nil) }
@@ -265,7 +266,7 @@ final class TestesTela: XCTestCase {
             try await Task.sleep(for: .seconds(espera))
         }
         func guarda(_ nome: String) { try? ultimo.valor?.write(to: URL(fileURLWithPath: "/tmp/deskos-fotos/\(nome).jpg")) }
-        try await Task.sleep(for: .seconds(3))
+        try await Task.sleep(for: .seconds(9)) // a comparação de captura roda antes
         // quinto ícone da Dock, numa mesa de 1440×810
         try await manda(#"{"t":"mv","x":0.5646,"y":0.90}"#)
         try await manda(#"{"t":"mv","x":0.5646,"y":0.95}"#)

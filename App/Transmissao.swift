@@ -41,6 +41,7 @@ final class Transmissao {
     @ObservationIgnored private var ws: NWListener?
     @ObservationIgnored private var clientes: [ObjectIdentifier: Cliente] = [:]
     @ObservationIgnored private var janela: UIWindow?
+    @ObservationIgnored private weak var conteudo: UIView?
     @ObservationIgnored private var relogio: BatidaQuadros?
     @ObservationIgnored private var codificador: Codificador?
     @ObservationIgnored private var pool: CVPixelBufferPool?
@@ -64,6 +65,15 @@ final class Transmissao {
     @ObservationIgnored private var ultimaCaptura: CFTimeInterval = 0
     @ObservationIgnored private let filaJPEG = DispatchQueue(label: "deskos.jpeg", qos: .userInitiated)
     @ObservationIgnored private var fazendoJPEG = false
+    /// Pixels por ponto da tela do iPhone (3 no iPhone comum). A janela da mesa tem 1920/3 × 1080/3 pontos:
+    /// assim o iOS desenha exatamente os pixels do vídeo, e não 9 vezes mais para depois encolher.
+    @ObservationIgnored private var telaEscala: CGFloat = 1
+    @ObservationIgnored private var comparacao = ""
+    @ObservationIgnored private var comparou = false
+    @ObservationIgnored private var comparando = false
+    /// As cores já na forma da tela do iPhone: converter 2 milhões de pixels por quadro custa caro.
+    private static let corTela = CGColorSpace(name: CGColorSpace.displayP3)!
+    private static let corComum = CGColorSpace(name: CGColorSpace.sRGB)!
 
     var url: String? { endereco.map { "http://\($0):\(Self.portaHTTP)" } }
 
@@ -232,6 +242,11 @@ final class Transmissao {
                 Haptica.erro()
                 return
             }
+            // uma tela por vez: duas dividiriam o Wi‑Fi do iPhone e travariam as duas
+            for outro in clientes.values where outro !== c && outro.ok {
+                outro.ok = false
+                outro.envia(texto: ["t": "erro", "m": "A mesa foi aberta em outra tela. Digite o código para trazê-la de volta."])
+            }
             c.ok = true
             c.jpeg = (m["modo"] as? String) == "jpeg"
             c.precisaChave = true
@@ -243,6 +258,7 @@ final class Transmissao {
             if !c.jpeg, let config = codificador?.config { c.envia(pacote: Self.pacote(1, Self.agoraMs(), config)) }
             codificador?.pedeChave()
             atualizaConectados()
+            if m["medir"] as? Bool == true { compara() }
         case "p":
             c.envia(texto: ["t": "p", "a": m["a"] ?? 0, "s": Self.agoraMs()])
         case "chave":
@@ -295,7 +311,6 @@ final class Transmissao {
         guard let cena = Mesa.shared.cenaTelefone else { return }
         Mesa.shared.conectaVirtual("Navegador · \(Self.largura)×\(Self.altura)")
         let j = UIWindow(windowScene: cena)
-        j.frame = CGRect(x: 0, y: 0, width: Self.largura, height: Self.altura)
         j.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue - 1)
         j.isUserInteractionEnabled = false
         // A mesa tem 1440×810 pontos e é ampliada para os 1920×1080 pixels do vídeo. O conteúdo é
@@ -305,14 +320,15 @@ final class Transmissao {
         let base = UIViewController()
         base.view.backgroundColor = .black
         base.traitOverrides.displayScale = Self.escala
+        telaEscala = max(1, cena.screen.scale)
         base.addChild(raiz)
         base.view.addSubview(raiz.view)
         raiz.view.autoresizingMask = []
         raiz.view.bounds = CGRect(origin: .zero, size: Self.pontos)
-        raiz.view.center = CGPoint(x: CGFloat(Self.largura) / 2, y: CGFloat(Self.altura) / 2)
-        raiz.view.transform = CGAffineTransform(scaleX: Self.escala, y: Self.escala)
         raiz.didMove(toParent: base)
         j.rootViewController = base
+        conteudo = raiz.view
+        dimensiona(j, por: telaEscala)
         j.isHidden = false
         janela = j
         // a janela principal (o trackpad) fica por cima
@@ -336,6 +352,65 @@ final class Transmissao {
         relogio = r
     }
 
+    /// Janela com `por` pixels de vídeo em cada ponto; o conteúdo continua com 1440×810 pontos por dentro.
+    private func dimensiona(_ j: UIWindow, por e: CGFloat) {
+        let t = CGSize(width: CGFloat(Self.largura) / e, height: CGFloat(Self.altura) / e)
+        j.frame = CGRect(origin: .zero, size: t)
+        j.rootViewController?.view.frame = CGRect(origin: .zero, size: t)
+        conteudo?.transform = CGAffineTransform(scaleX: Self.escala / e, y: Self.escala / e)
+        conteudo?.center = CGPoint(x: t.width / 2, y: t.height / 2)
+    }
+
+    private func desenha(_ janela: UIWindow, em pb: CVPixelBuffer, por e: CGFloat, cor: CGColorSpace) -> CGContext? {
+        guard let ctx = CGContext(data: CVPixelBufferGetBaseAddress(pb), width: Self.largura, height: Self.altura, bitsPerComponent: 8,
+                                  bytesPerRow: CVPixelBufferGetBytesPerRow(pb), space: cor,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        ctx.translateBy(x: 0, y: CGFloat(Self.altura))
+        ctx.scaleBy(x: e, y: -e)
+        UIGraphicsPushContext(ctx)
+        janela.drawHierarchy(in: CGRect(x: 0, y: 0, width: CGFloat(Self.largura) / e, height: CGFloat(Self.altura) / e), afterScreenUpdates: false)
+        UIGraphicsPopContext()
+        return ctx
+    }
+
+    /// Mede neste aparelho o jeito antigo e o novo de fotografar a mesa. Roda uma vez, dura cerca de um segundo.
+    private func compara() {
+        guard !comparou, let janela, let pool else { return }
+        comparou = true
+        comparando = true
+        let casos: [(String, CGFloat, CGColorSpace)] = [("antigo", 1, Self.corComum), ("antigo-p3", 1, Self.corTela),
+                                                         ("novo", telaEscala, Self.corComum), ("novo-p3", telaEscala, Self.corTela)]
+        Task { @MainActor in
+            var partes: [String] = []
+            for (nome, e, cor) in casos {
+                self.dimensiona(janela, por: e)
+                try? await Task.sleep(for: .milliseconds(120))
+                var tempos: [Double] = []
+                for i in 0..<5 {
+                    guard self.janela === janela else { self.comparando = false; return }
+                    var pb: CVPixelBuffer?
+                    CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)
+                    guard let pb else { continue }
+                    CVPixelBufferLockBaseAddress(pb, [])
+                    let t = CACurrentMediaTime()
+                    let ctx = self.desenha(janela, em: pb, por: e, cor: cor)
+                    tempos.append((CACurrentMediaTime() - t) * 1000)
+                    if i == 4, let ctx { Self.guardaFotoTeste(ctx, "30-captura-\(nome)") }
+                    CVPixelBufferUnlockBaseAddress(pb, [])
+                    try? await Task.sleep(for: .milliseconds(12))
+                }
+                let meio = tempos.sorted().dropFirst(tempos.count / 2).first ?? 0
+                partes.append("\(nome)=\(Int(meio.rounded()))ms")
+            }
+            guard self.janela === janela else { self.comparando = false; return }
+            self.dimensiona(janela, por: self.telaEscala)
+            self.comparacao = partes.joined(separator: " ")
+            Codificador.anota("comparação: \(self.comparacao)")
+            self.comparando = false
+            self.repete = true
+        }
+    }
+
     private func paraCaptura() {
         relogio?.para(); relogio = nil
         codificador?.encerra(); codificador = nil
@@ -343,6 +418,7 @@ final class Transmissao {
         anterior = nil
         janela?.isHidden = true
         janela = nil
+        conteudo = nil
         fps = 0
         if Mesa.shared.telaVirtual { Mesa.shared.desconecta() }
     }
@@ -370,7 +446,7 @@ final class Transmissao {
     }
 
     private func quadro() {
-        guard let janela, let pool else { return }
+        guard !comparando, let janela, let pool else { return }
         let inicio = CACurrentMediaTime()
         guard inicio >= liberaEm else { return }
         // parada: olha 5 vezes por segundo se algo mudou sozinho (vídeo, página carregando, relógio)
@@ -384,21 +460,13 @@ final class Transmissao {
         guard let pb else { return }
         let tempo = Self.agoraMs()
         CVPixelBufferLockBaseAddress(pb, [])
-        let w = Self.largura, h = Self.altura
-        guard let ctx = CGContext(data: CVPixelBufferGetBaseAddress(pb), width: w, height: h, bitsPerComponent: 8,
-                                  bytesPerRow: CVPixelBufferGetBytesPerRow(pb), space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else {
+        guard let ctx = desenha(janela, em: pb, por: telaEscala, cor: Self.corComum) else {
             CVPixelBufferUnlockBaseAddress(pb, [])
             return
         }
-        ctx.translateBy(x: 0, y: CGFloat(h))
-        ctx.scaleBy(x: 1, y: -1)
-        UIGraphicsPushContext(ctx)
-        janela.drawHierarchy(in: CGRect(x: 0, y: 0, width: w, height: h), afterScreenUpdates: false)
-        UIGraphicsPopContext()
         let imagem = (querJPEG && !fazendoJPEG) ? ctx.makeImage() : nil
         if ProcessInfo.processInfo.environment["DESK_TESTE"] != nil, contador == 25 {
-            Self.guardaFotoTeste(ctx)
+            Self.guardaFotoTeste(ctx, "18-quadro-transmitido")
         }
         CVPixelBufferUnlockBaseAddress(pb, [])
         contador += 1
@@ -449,7 +517,7 @@ final class Transmissao {
         let novo = Int((Double(quadrosSeg) / (agora - inicioSeg)).rounded())
         if novo != fps { fps = novo }
         let ms = somaSeg / Double(max(capturasSeg, 1)) * 1000
-        for c in clientes.values where c.ok { c.envia(texto: ["t": "m", "cap": (ms * 10).rounded() / 10, "fps": novo, "taxa": taxa]) }
+        for c in clientes.values where c.ok { c.envia(texto: ["t": "m", "cap": (ms * 10).rounded() / 10, "fps": novo, "taxa": taxa, "teste": comparacao]) }
         quadrosSeg = 0
         capturasSeg = 0
         somaSeg = 0
@@ -546,11 +614,11 @@ final class Transmissao {
         return UIImage(cgImage: cg)
     }
 
-    private static func guardaFotoTeste(_ ctx: CGContext) {
-        guard let img = ctx.makeImage(), let d = UIImage(cgImage: img).pngData() else { return }
+    private static func guardaFotoTeste(_ ctx: CGContext, _ nome: String) {
+        guard ProcessInfo.processInfo.environment["DESK_TESTE"] != nil, let img = ctx.makeImage(), let d = UIImage(cgImage: img).pngData() else { return }
         let pasta = URL(fileURLWithPath: "/tmp/deskos-fotos")
         try? FileManager.default.createDirectory(at: pasta, withIntermediateDirectories: true)
-        try? d.write(to: pasta.appendingPathComponent("18-quadro-transmitido.png"))
+        try? d.write(to: pasta.appendingPathComponent(nome + ".png"))
     }
 }
 

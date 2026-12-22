@@ -132,7 +132,7 @@ function envia(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
 function entra() {
   if (!ws || ws.readyState !== 1) return;
   mostraEstado("Entrando…");
-  envia({ t: "ola", codigo, modo: modo === "jpeg" ? "jpeg" : "h264" });
+  envia({ t: "ola", codigo, modo: modo === "jpeg" ? "jpeg" : "h264", medir: noApp });
 }
 function texto(m) {
   if (m.t === "info") { largura = m.w; altura = m.h; }
@@ -145,6 +145,10 @@ function texto(m) {
     if (!document.fullscreenElement) { mostraAviso(controle ? "Mouse e teclado daqui já funcionam na mesa · F11: tela cheia · F2: medidas" : "Dois cliques: tela cheia · Tecla I: medidas"); setTimeout(() => esconde(aviso), 4000); }
   } else if (m.t === "erro") {
     sessionStorage.removeItem("deskos-codigo"); codigo = "";
+    if (pareado) { // a mesa foi para outra tela: volta ao pedido de código
+      pareado = false; avisaApp("caiu"); cursor.style.display = info.style.display = tela.style.display = "none";
+      $("#entrada").style.display = "grid"; $("#fundo").style.display = "block";
+    }
     mostraEstado(m.m || "Código errado", true); limpaCaixas();
   } else if (m.t === "c") {
     ultimaMensagem = performance.now(); mostraCursor(m);
@@ -290,7 +294,7 @@ function binario(buf) {
 }
 
 // ---------- vídeo ----------
-let video = null;
+let video = null, ultimaMarca = 0, maiorBuraco = 0;
 function preparaVideo() {
   if (video) video.fecha();
   tela.innerHTML = "";
@@ -298,6 +302,7 @@ function preparaVideo() {
 }
 function marcaQuadro(tempo) {
   quadros++;
+  const q = performance.now(); if (q - ultimaMarca < 1000) maiorBuraco = Math.max(maiorBuraco, q - ultimaMarca); ultimaMarca = q;
   if (temOffset && tempo) {
     const a = performance.now() + offset - tempo;
     atraso = atraso == null ? a : atraso * 0.85 + a * 0.15;
@@ -483,6 +488,9 @@ const MP4 = (() => {
 setInterval(() => {
   const agora = performance.now(), s = (agora - ultimoSeg) / 1000;
   fps = Math.round(quadros / s); kbps = Math.round(bytesSeg * 8 / 1000 / s);
+  // o app do PC guarda as medidas num arquivo: dá para saber onde travou sem adivinhar
+  if (noApp && pareado && fps > 1) chrome.webview.postMessage({ t: "medidas", linha: `visto=${fps}fps buraco=${Math.round(maiorBuraco)}ms atraso=${Math.round(atraso || 0)}ms rede=${(kbps / 1000).toFixed(1)}Mb iphone=${medidas ? `${medidas.fps}fps captura=${medidas.cap}ms taxa=${(medidas.taxa / 1e6).toFixed(1)}Mb ${medidas.teste || ""}` : "-"}` });
+  maiorBuraco = 0;
   quadros = 0; bytesSeg = 0; ultimoSeg = agora;
   const nomes = { webcodecs: "H.264", mse: "H.264", jpeg: "JPEG" };
   const parada = fps === 0 && agora - ultimaMensagem > 1000;

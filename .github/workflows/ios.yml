@@ -11,9 +11,13 @@ concurrency:
   cancel-in-progress: true
 jobs:
   ipa:
-    # macos-26 vivia sem máquina livre; o macos-15 tem o Xcode 26 instalado
-    runs-on: macos-15
-    timeout-minutes: 40
+    # falta máquina Mac com frequência: pede dois tipos e vale a que aparecer primeiro
+    strategy:
+      fail-fast: false
+      matrix:
+        maquina: [macos-15, macos-26]
+    runs-on: ${{ matrix.maquina }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Escolher o Xcode 26 (SDK do iOS 26, para o Liquid Glass)
@@ -38,9 +42,30 @@ jobs:
           zip -qry DeskOS.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
-          name: DeskOS
+          name: DeskOS-${{ matrix.maquina }}
           path: DeskOS.ipa
           compression-level: 0
+  testes:
+    # falta máquina Mac com frequência: pede dois tipos e vale a que aparecer primeiro
+    strategy:
+      fail-fast: false
+      matrix:
+        maquina: [macos-15, macos-26]
+    runs-on: ${{ matrix.maquina }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Escolher o Xcode 26 (SDK do iOS 26, para o Liquid Glass)
+        run: |
+          ls -d /Applications/Xcode*.app
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$X" ] || { echo "Sem Xcode 26 nesta máquina"; exit 1; }
+          sudo xcode-select -s "$X/Contents/Developer"
+          xcodebuild -version
+      - name: Montar o projeto
+        run: |
+          brew install xcodegen
+          xcodegen generate
       - name: Preparar simulador
         run: |
           set -o pipefail
@@ -63,5 +88,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: fotos
+          name: fotos-${{ matrix.maquina }}
           path: /tmp/deskos-fotos
