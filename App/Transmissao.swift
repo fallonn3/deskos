@@ -13,6 +13,7 @@ import VideoToolbox
 /// enviada em pedaços AVCC. Navegadores sem H.264 recebem JPEG.
 ///
 /// Pacote binário: [u8 tipo][f64 tempo em ms][dados]: 1 avcC, 2 quadro-chave, 3 quadro, 4 JPEG.
+/// 11, 12 e 13 são o mesmo para o segundo vídeo, menor, usado só enquanto a imagem se mexe.
 @MainActor
 @Observable
 final class Transmissao {
@@ -22,7 +23,8 @@ final class Transmissao {
     static let largura = 1920, altura = 1080
     /// Pontos da mesa: menos ampliada que em 720p, com mais espaço para as janelas.
     static let pontos = CGSize(width: 1440, height: 810)
-    static let escala = CGFloat(largura) / pontos.width
+    /// Vídeo menor, para a imagem em movimento num iPhone que não captura 1080p a tempo.
+    static let larguraRapida = 1440, alturaRapida = 810
 
     var ativa = false
     var codigo = "0000"
@@ -45,8 +47,22 @@ final class Transmissao {
     /// O pedaço da janela que é fotografado, com 1920/3 × 1080/3 pontos.
     @ObservationIgnored private weak var moldura: UIView?
     @ObservationIgnored private var relogio: BatidaQuadros?
-    @ObservationIgnored private var codificador: Codificador?
-    @ObservationIgnored private var pool: CVPixelBufferPool?
+    /// 0 = 1080p, 1 = menor. Cada um tem a própria sequência de quadros, então trocar não custa um quadro-chave.
+    @ObservationIgnored private var codificadores: [Codificador] = []
+    @ObservationIgnored private var pools: [CVPixelBufferPool] = []
+    @ObservationIgnored private let carteiro = Carteiro()
+    /// A rede tem fila própria: um quadro pronto sai na hora, sem esperar a captura seguinte liberar a linha principal.
+    @ObservationIgnored private let filaRede = DispatchQueue(label: "deskos.rede", qos: .userInteractive)
+    @ObservationIgnored private var rapido = false
+    @ObservationIgnored private var posTroca = false
+    @ObservationIgnored private var mudancasSeguidas = 0
+    @ObservationIgnored private var ultimaMudanca: CFTimeInterval = 0
+    @ObservationIgnored private var emMovimentoAte: CFTimeInterval = 0
+    /// Tempo médio de uma captura em 1080p, em segundos.
+    @ObservationIgnored private var mediaCheia: Double = 0
+    @ObservationIgnored private var direto = false
+    @ObservationIgnored private var agendado = false
+    @ObservationIgnored private var ultimoCursorMandado = ""
     @ObservationIgnored private var anterior: CVPixelBuffer?
     /// Quadros repetidos que ainda faltam mandar depois que a imagem parou: deixam o texto nítido.
     @ObservationIgnored private var retoques = 0
@@ -129,6 +145,7 @@ final class Transmissao {
         ws?.cancel(); ws = nil
         for c in clientes.values { c.conexao.cancel() }
         clientes.removeAll()
+        carteiro.lista([])
         paraCaptura()
         withAnimation(.easeInOut(duration: 0.3)) {
             ativa = false
@@ -199,28 +216,40 @@ final class Transmissao {
         c.stateUpdateHandler = { estado in
             switch estado {
             case .failed, .cancelled:
-                MainActor.assumeIsolated { Transmissao.shared.saiu(id) }
+                DispatchQueue.main.async { MainActor.assumeIsolated { Transmissao.shared.saiu(id) } }
             default: break
             }
         }
-        c.start(queue: .main)
+        c.start(queue: filaRede)
         cliente.envia(texto: ["t": "info", "w": Self.largura, "h": Self.altura])
-        recebe(cliente, id)
+        Self.recebe(cliente)
     }
 
-    private func recebe(_ cliente: Cliente, _ id: ObjectIdentifier) {
+    /// Roda na fila da rede. Só o que mexe na mesa vai para a linha principal, na ordem em que chegou.
+    nonisolated private static func recebe(_ cliente: Cliente) {
         cliente.conexao.receiveMessage { dados, contexto, _, erro in
-            MainActor.assumeIsolated {
-                let t = Transmissao.shared
-                guard erro == nil else { cliente.conexao.cancel(); return }
-                let meta = contexto?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
-                if meta?.opcode == .close { cliente.conexao.cancel(); return }
-                if meta?.opcode == .text, let dados,
-                   let obj = try? JSONSerialization.jsonObject(with: dados) as? [String: Any] {
-                    t.mensagem(obj, de: cliente)
+            guard erro == nil else { cliente.conexao.cancel(); return }
+            let meta = contexto?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+            if meta?.opcode == .close { cliente.conexao.cancel(); return }
+            if meta?.opcode == .text, let dados,
+               let m = try? JSONSerialization.jsonObject(with: dados) as? [String: Any] {
+                switch m["t"] as? String {
+                case "k": break
+                case "p": cliente.envia(texto: ["t": "p", "a": m["a"] ?? 0, "s": agoraMs()])
+                case "mv", "wh":
+                    // se a linha principal estiver ocupada, junta tudo num movimento só
+                    if cliente.junta(m) {
+                        DispatchQueue.main.async {
+                            MainActor.assumeIsolated {
+                                for junto in cliente.pegaJuntos() { Transmissao.shared.mensagem(junto, de: cliente) }
+                            }
+                        }
+                    }
+                default:
+                    DispatchQueue.main.async { MainActor.assumeIsolated { Transmissao.shared.mensagem(m, de: cliente) } }
                 }
-                if t.clientes[id] != nil { t.recebe(cliente, id) }
             }
+            recebe(cliente)
         }
     }
 
@@ -251,22 +280,24 @@ final class Transmissao {
             }
             c.ok = true
             c.jpeg = (m["modo"] as? String) == "jpeg"
-            c.precisaChave = true
+            c.duplo = (m["duplo"] as? Bool) ?? false
+            c.nitido = (m["nitido"] as? Bool) ?? false
             errosCodigo = 0
             c.envia(texto: ["t": "ok", "controle": true])
             c.envia(texto: Self.estadoCursor())
             mexeu()
             repete = true
-            if !c.jpeg, let config = codificador?.config { c.envia(pacote: Self.pacote(1, Self.agoraMs(), config)) }
-            codificador?.pedeChave()
+            carteiro.precisaChave(c)
+            for k in codificadores { k.pedeChave() }
             atualizaConectados()
             if m["medir"] as? Bool == true { compara() }
-        case "p":
-            c.envia(texto: ["t": "p", "a": m["a"] ?? 0, "s": Self.agoraMs()])
+        case "nitido":
+            c.nitido = (m["v"] as? Bool) ?? false
         case "chave":
-            c.precisaChave = true
+            let qual = (m["s"] as? Int) == 1 ? 1 : 0
+            carteiro.precisaChave(c, qual)
             repete = true
-            codificador?.pedeChave()
+            if codificadores.indices.contains(qual) { codificadores[qual].pedeChave() }
         default:
             if c.ok { comando(m) }
         }
@@ -303,6 +334,7 @@ final class Transmissao {
     private func atualizaConectados() {
         let n = clientes.values.filter(\.ok).count
         conectados = n
+        carteiro.lista(clientes.values.filter(\.ok))
         if n > 0 && janela == nil { comecaCaptura() }
         if n == 0 && janela != nil { paraCaptura() }
     }
@@ -321,7 +353,7 @@ final class Transmissao {
         raiz.view.backgroundColor = .black
         let base = UIViewController()
         base.view.backgroundColor = .black
-        base.traitOverrides.displayScale = Self.escala
+        base.traitOverrides.displayScale = CGFloat(Self.largura) / Self.pontos.width
         telaEscala = max(1, cena.screen.scale)
         base.addChild(raiz)
         let m = UIView()
@@ -338,83 +370,116 @@ final class Transmissao {
         // A janela continua grande: o SwiftUI só desenha o que cabe no tamanho dela, sem contar a redução.
         // Numa janela de 640×360 o papel de parede e as listas saíam cortados.
         j.frame = CGRect(x: 0, y: 0, width: Self.largura, height: Self.altura)
-        dimensiona(por: telaEscala)
+        rapido = false
+        dimensiona()
         j.isHidden = false
         janela = j
         // a janela principal (o trackpad) fica por cima
         cena.windows.first { $0 !== j && $0.windowLevel == .normal }?.makeKeyAndVisible()
 
-        let atributos: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey as String: Self.largura,
-            kCVPixelBufferHeightKey as String: Self.altura,
-            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
-            kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
-        ]
-        var novoPool: CVPixelBufferPool?
-        CVPixelBufferPoolCreate(nil, nil, atributos as CFDictionary, &novoPool)
-        pool = novoPool
-        codificador = Codificador(largura: Self.largura, altura: Self.altura) { tipo, tempo, dados in
-            Task { @MainActor in Transmissao.shared.saida(tipo, tempo, dados) }
+        for (i, (w, h)) in [(Self.largura, Self.altura), (Self.larguraRapida, Self.alturaRapida)].enumerated() {
+            let atributos: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: w,
+                kCVPixelBufferHeightKey as String: h,
+                kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+            ]
+            var novo: CVPixelBufferPool?
+            CVPixelBufferPoolCreate(nil, nil, atributos as CFDictionary, &novo)
+            guard let novo else { continue }
+            pools.append(novo)
+            let carteiro = carteiro
+            codificadores.append(Codificador(largura: w, altura: h) { tipo, tempo, dados in
+                carteiro.entrega(tipo, tempo, dados, fluxo: i)
+            })
         }
         let r = BatidaQuadros { Transmissao.shared.quadro() }
         r.comeca()
         relogio = r
     }
 
-    /// Moldura com `por` pixels de vídeo em cada ponto; o conteúdo continua com 1440×810 pontos por dentro.
-    private func dimensiona(por e: CGFloat) {
-        let t = CGSize(width: CGFloat(Self.largura) / e, height: CGFloat(Self.altura) / e)
+    private var tamanhoAtual: (w: Int, h: Int) { rapido ? (Self.larguraRapida, Self.alturaRapida) : (Self.largura, Self.altura) }
+
+    /// Moldura com um pixel de vídeo por pixel de tela; o conteúdo continua com 1440×810 pontos por dentro.
+    private func dimensiona() {
+        let p = tamanhoAtual
+        let t = CGSize(width: CGFloat(p.w) / telaEscala, height: CGFloat(p.h) / telaEscala)
+        let k = t.width / Self.pontos.width
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         moldura?.frame = CGRect(origin: .zero, size: t)
-        conteudo?.transform = CGAffineTransform(scaleX: Self.escala / e, y: Self.escala / e)
+        conteudo?.transform = CGAffineTransform(scaleX: k, y: k)
         conteudo?.center = CGPoint(x: t.width / 2, y: t.height / 2)
+        CATransaction.commit()
     }
 
-    private func desenha(em pb: CVPixelBuffer, por e: CGFloat, cor: CGColorSpace) -> CGContext? {
-        guard let ctx = CGContext(data: CVPixelBufferGetBaseAddress(pb), width: Self.largura, height: Self.altura, bitsPerComponent: 8,
+    private func novoBuffer() -> CVPixelBuffer? {
+        let i = rapido ? 1 : 0
+        guard pools.indices.contains(i) else { return nil }
+        var pb: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(nil, pools[i], &pb)
+        if let pb {
+            CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_P3_D65, .shouldPropagate)
+            CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, .shouldPropagate)
+            CVBufferSetAttachment(pb, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+        }
+        return pb
+    }
+
+    private func desenha(em pb: CVPixelBuffer, cor: CGColorSpace, direto: Bool) -> CGContext? {
+        let p = tamanhoAtual, e = telaEscala
+        guard let moldura, let ctx = CGContext(data: CVPixelBufferGetBaseAddress(pb), width: p.w, height: p.h, bitsPerComponent: 8,
                                   bytesPerRow: CVPixelBufferGetBytesPerRow(pb), space: cor,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
-        guard let moldura else { return nil }
-        ctx.translateBy(x: 0, y: CGFloat(Self.altura))
+        if direto {
+            // cópia ponto a ponto: nada para suavizar nem misturar
+            ctx.interpolationQuality = .none
+            ctx.setBlendMode(.copy)
+        }
+        ctx.translateBy(x: 0, y: CGFloat(p.h))
         ctx.scaleBy(x: e, y: -e)
         UIGraphicsPushContext(ctx)
-        moldura.drawHierarchy(in: CGRect(x: 0, y: 0, width: CGFloat(Self.largura) / e, height: CGFloat(Self.altura) / e), afterScreenUpdates: false)
+        moldura.drawHierarchy(in: CGRect(x: 0, y: 0, width: CGFloat(p.w) / e, height: CGFloat(p.h) / e), afterScreenUpdates: false)
         UIGraphicsPopContext()
         return ctx
     }
 
-    /// Mede neste aparelho o jeito antigo e o novo de fotografar a mesa. Roda uma vez, dura cerca de um segundo.
+    /// Mede neste aparelho os jeitos de fotografar a mesa e fica com o mais rápido. Roda uma vez, dura meio segundo.
     private func compara() {
-        guard !comparou, let janela, let pool else { return }
+        guard !comparou, let janela else { return }
         comparou = true
         comparando = true
-        let casos: [(String, CGFloat, CGColorSpace)] = [("antigo", 1, Self.corComum), ("antigo-p3", 1, Self.corTela),
-                                                         ("novo", telaEscala, Self.corComum), ("novo-p3", telaEscala, Self.corTela)]
+        let casos: [(nome: String, rapido: Bool, cor: CGColorSpace, direto: Bool)] = [
+            ("srgb", false, Self.corComum, false), ("p3", false, Self.corTela, false),
+            ("direto", false, Self.corTela, true), ("rapido", true, Self.corTela, true)]
         Task { @MainActor in
-            var partes: [String] = []
-            for (nome, e, cor) in casos {
-                self.dimensiona(por: e)
-                try? await Task.sleep(for: .milliseconds(120))
+            var medidos: [String: Double] = [:]
+            for caso in casos {
+                self.rapido = caso.rapido
+                self.dimensiona()
+                try? await Task.sleep(for: .milliseconds(40))
                 var tempos: [Double] = []
-                for i in 0..<5 {
+                for i in 0..<4 {
                     guard self.janela === janela else { self.comparando = false; return }
-                    var pb: CVPixelBuffer?
-                    CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)
-                    guard let pb else { continue }
+                    guard let pb = self.novoBuffer() else { continue }
                     CVPixelBufferLockBaseAddress(pb, [])
                     let t = CACurrentMediaTime()
-                    let ctx = self.desenha(em: pb, por: e, cor: cor)
+                    let ctx = self.desenha(em: pb, cor: caso.cor, direto: caso.direto)
                     tempos.append((CACurrentMediaTime() - t) * 1000)
-                    if i == 4, let ctx { Self.guardaFotoTeste(ctx, "30-captura-\(nome)") }
+                    if i == 3, let ctx { Self.guardaFotoTeste(ctx, "30-captura-\(caso.nome)") }
                     CVPixelBufferUnlockBaseAddress(pb, [])
-                    try? await Task.sleep(for: .milliseconds(12))
+                    try? await Task.sleep(for: .milliseconds(6))
                 }
-                let meio = tempos.sorted().dropFirst(tempos.count / 2).first ?? 0
-                partes.append("\(nome)=\(Int(meio.rounded()))ms")
+                medidos[caso.nome] = tempos.sorted().dropFirst(tempos.count / 2).first ?? 0
             }
             guard self.janela === janela else { self.comparando = false; return }
-            self.dimensiona(por: self.telaEscala)
-            self.comparacao = partes.joined(separator: " ")
+            self.direto = (medidos["direto"] ?? 999) < (medidos["p3"] ?? 0)
+            self.mediaCheia = min(medidos["direto"] ?? 0, medidos["p3"] ?? 0) / 1000
+            self.rapido = false
+            self.dimensiona()
+            self.anterior = nil
+            self.comparacao = casos.map { "\($0.nome)=\(Int((medidos[$0.nome] ?? 0).rounded()))ms" }.joined(separator: " ")
             Codificador.anota("comparação: \(self.comparacao)")
             self.comparando = false
             self.repete = true
@@ -423,8 +488,11 @@ final class Transmissao {
 
     private func paraCaptura() {
         relogio?.para(); relogio = nil
-        codificador?.encerra(); codificador = nil
-        pool = nil
+        for c in codificadores { c.encerra() }
+        codificadores = []
+        pools = []
+        rapido = false
+        posTroca = false
         anterior = nil
         janela?.isHidden = true
         janela = nil
@@ -440,6 +508,10 @@ final class Transmissao {
     func cursorMudou() {
         guard ativa else { return }
         let m = Self.estadoCursor()
+        let forma = "\(m["f"] ?? "")\(m["p"] ?? "")"
+        // quem está com o mouse na mão já desenha o cursor no lugar: só avisa se ele mudar de forma
+        if CACurrentMediaTime() - ultimoPC < 0.4 && forma == ultimoCursorMandado { return }
+        ultimoCursorMandado = forma
         for c in clientes.values where c.ok { c.envia(texto: m) }
     }
 
@@ -456,21 +528,36 @@ final class Transmissao {
     }
 
     private func quadro() {
-        guard !comparando, janela != nil, let pool else { return }
+        guard !comparando, janela != nil else { return }
         let inicio = CACurrentMediaTime()
         guard inicio >= liberaEm else { return }
         // parada: olha 5 vezes por segundo se algo mudou sozinho (vídeo, página carregando, relógio)
-        guard inicio < movimentoAte || repete || retoques > 0 || inicio - ultimaCaptura >= 0.2 else { return }
-        ultimaCaptura = inicio
-        let querH264 = clientes.values.contains { $0.ok && !$0.jpeg }
-        let querJPEG = clientes.values.contains { $0.ok && $0.jpeg }
+        guard inicio < movimentoAte || repete || retoques > 0 || rapido || inicio - ultimaCaptura >= 0.2 else { return }
+        let ativos = clientes.values.filter(\.ok)
+        let querH264 = ativos.contains { !$0.jpeg }
+        let querJPEG = ativos.contains { $0.jpeg }
         guard querH264 || querJPEG else { return }
-        var pb: CVPixelBuffer?
-        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)
-        guard let pb else { return }
+
+        // Imagem se mexendo num iPhone que não dá conta de 1080p a 60: captura menor. Parou, volta a 1080p.
+        // Letra digitada, clique e cursor piscando não contam como movimento e nunca perdem nitidez.
+        let podeRapido = mediaCheia > 0.015 && ativos.allSatisfy { $0.duplo && !$0.nitido }
+        let querRapido = podeRapido && inicio < emMovimentoAte
+        if querRapido != rapido {
+            rapido = querRapido
+            dimensiona()
+            anterior = nil
+            posTroca = true
+            mudancasSeguidas = 0
+            movimentoAte = max(movimentoAte, inicio + 0.3)
+            liberaEm = inicio + 0.012 // tempo de o sistema aplicar o tamanho novo
+            return
+        }
+
+        ultimaCaptura = inicio
+        guard let pb = novoBuffer() else { return }
         let tempo = Self.agoraMs()
         CVPixelBufferLockBaseAddress(pb, [])
-        guard let ctx = desenha(em: pb, por: telaEscala, cor: Self.corComum) else {
+        guard let ctx = desenha(em: pb, cor: Self.corTela, direto: direto) else {
             CVPixelBufferUnlockBaseAddress(pb, [])
             return
         }
@@ -480,20 +567,42 @@ final class Transmissao {
         }
         CVPixelBufferUnlockBaseAddress(pb, [])
         contador += 1
+        let gasto = CACurrentMediaTime() - inicio
         let mudou = anterior.map { !Self.iguais($0, pb) } ?? true
         anterior = pb
-        let gasto = CACurrentMediaTime() - inicio
-        liberaEm = CACurrentMediaTime() + min(gasto * 0.3, 0.008)
+        if !rapido { mediaCheia = mediaCheia == 0 ? gasto : mediaCheia * 0.85 + gasto * 0.15 }
         somaCaptura += gasto
         somaSeg += gasto
         if contador % 30 == 0 {
-            Codificador.anota("captura: \(Int(somaCaptura / 30 * 1000)) ms por quadro, \(fps) fps")
+            Codificador.anota("captura: \(Int(somaCaptura / 30 * 1000)) ms por quadro, \(fps) fps\(rapido ? ", rápido" : "")")
             somaCaptura = 0
         }
 
-        defer { fechaSegundo() }
-        if mudou {
-            movimentoAte = max(movimentoAte, CACurrentMediaTime() + 0.25)
+        let agora = CACurrentMediaTime()
+        let folga = min(max(gasto * 0.12, 0.002), 0.005)
+        liberaEm = agora + folga
+        defer {
+            fechaSegundo()
+            // captura mais longa que um passo da tela: segue logo, sem esperar o passo seguinte inteiro
+            if gasto > 0.0145, agora < movimentoAte, !agendado {
+                agendado = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + folga) {
+                    MainActor.assumeIsolated {
+                        Transmissao.shared.agendado = false
+                        Transmissao.shared.quadro()
+                    }
+                }
+            }
+        }
+
+        if posTroca {
+            posTroca = false
+            if !rapido { retoques = 3 }
+        } else if mudou {
+            movimentoAte = max(movimentoAte, agora + 0.25)
+            mudancasSeguidas = agora - ultimaMudanca < 0.15 ? mudancasSeguidas + 1 : 1
+            ultimaMudanca = agora
+            if rapido || mudancasSeguidas >= 3 { emMovimentoAte = agora + 0.18 }
             retoques = 3
         } else if repete {
             repete = false
@@ -505,16 +614,14 @@ final class Transmissao {
         repete = false
         quadrosSeg += 1
 
-        if querH264 { codificador?.codifica(pb, tempo: tempo) }
+        let fluxo = rapido ? 1 : 0
+        if querH264, codificadores.indices.contains(fluxo) { codificadores[fluxo].codifica(pb, tempo: tempo) }
         if let imagem {
             fazendoJPEG = true
+            let carteiro = carteiro
             filaJPEG.async {
-                let d = UIImage(cgImage: imagem).jpegData(compressionQuality: 0.75)
-                Task { @MainActor in
-                    let t = Transmissao.shared
-                    t.fazendoJPEG = false
-                    if let d { t.saida(4, tempo, d) }
-                }
+                if let d = UIImage(cgImage: imagem).jpegData(compressionQuality: 0.75) { carteiro.entrega(4, tempo, d, fluxo: 0) }
+                Task { @MainActor in Transmissao.shared.fazendoJPEG = false }
             }
         }
     }
@@ -527,7 +634,7 @@ final class Transmissao {
         let novo = Int((Double(quadrosSeg) / (agora - inicioSeg)).rounded())
         if novo != fps { fps = novo }
         let ms = somaSeg / Double(max(capturasSeg, 1)) * 1000
-        for c in clientes.values where c.ok { c.envia(texto: ["t": "m", "cap": (ms * 10).rounded() / 10, "fps": novo, "taxa": taxa, "teste": comparacao]) }
+        for c in clientes.values where c.ok { c.envia(texto: ["t": "m", "cap": (ms * 10).rounded() / 10, "fps": novo, "taxa": taxa, "rapido": rapido, "teste": comparacao]) }
         quadrosSeg = 0
         capturasSeg = 0
         somaSeg = 0
@@ -536,7 +643,7 @@ final class Transmissao {
         if taxa < Codificador.taxaMaxima, agora - mexeuTaxa > 5 {
             taxa = min(Codificador.taxaMaxima, taxa * 5 / 4)
             mexeuTaxa = agora
-            codificador?.mudaTaxa(taxa)
+            for c in codificadores { c.mudaTaxa(taxa) }
         }
     }
 
@@ -550,43 +657,29 @@ final class Transmissao {
         }
         guard let pa = CVPixelBufferGetBaseAddress(a), let pb = CVPixelBufferGetBaseAddress(b) else { return false }
         let la = CVPixelBufferGetBytesPerRow(a), lb = CVPixelBufferGetBytesPerRow(b)
-        for y in stride(from: 0, to: altura, by: 4) where memcmp(pa + y * la, pb + y * lb, largura * 4) != 0 { return false }
+        let w = CVPixelBufferGetWidth(a), h = CVPixelBufferGetHeight(a)
+        guard w == CVPixelBufferGetWidth(b), h == CVPixelBufferGetHeight(b) else { return false }
+        for y in stride(from: 0, to: h, by: 4) where memcmp(pa + y * la, pb + y * lb, w * 4) != 0 { return false }
         return true
     }
 
-    private func saida(_ tipo: UInt8, _ tempo: Double, _ dados: Data) {
-        let p = Self.pacote(tipo, tempo, dados)
-        for c in clientes.values where c.ok {
-            if tipo == 4 {
-                if c.jpeg && c.pendentes < 3 { c.envia(pacote: p) }
-                continue
-            }
-            guard !c.jpeg else { continue }
-            if tipo == 1 { c.envia(pacote: p); continue }
-            if c.precisaChave && tipo != 2 { continue }
-            // rede lenta: larga quadros até o próximo quadro-chave em vez de acumular atraso
-            if c.pendentes > 8 && tipo == 3 {
-                c.precisaChave = true
-                repete = true
-                codificador?.pedeChave()
-                let agora = CACurrentMediaTime()
-                if agora - mexeuTaxa > 1 {
-                    mexeuTaxa = agora
-                    taxa = max(Codificador.taxaMinima, taxa * 7 / 10)
-                    codificador?.mudaTaxa(taxa)
-                }
-                continue
-            }
-            if tipo == 2 { c.precisaChave = false }
-            c.envia(pacote: p)
-        }
+    /// Rede lenta: o carteiro largou quadros. Pede um quadro inteiro e baixa a qualidade um pouco.
+    fileprivate func engasgou(_ fluxo: Int) {
+        repete = true
+        guard codificadores.indices.contains(fluxo) else { return }
+        codificadores[fluxo].pedeChave()
+        let agora = CACurrentMediaTime()
+        guard agora - mexeuTaxa > 1 else { return }
+        mexeuTaxa = agora
+        taxa = max(Codificador.taxaMinima, taxa * 7 / 10)
+        for c in codificadores { c.mudaTaxa(taxa) }
     }
 
     // MARK: ajudantes
 
-    static func agoraMs() -> Double { CACurrentMediaTime() * 1000 }
+    nonisolated static func agoraMs() -> Double { CACurrentMediaTime() * 1000 }
 
-    static func pacote(_ tipo: UInt8, _ tempo: Double, _ dados: Data) -> Data {
+    nonisolated static func pacote(_ tipo: UInt8, _ tempo: Double, _ dados: Data) -> Data {
         var d = Data(capacity: 9 + dados.count)
         d.append(tipo)
         var t = tempo.bitPattern.bigEndian
@@ -632,17 +725,53 @@ final class Transmissao {
     }
 }
 
-/// Um navegador conectado.
-@MainActor
-final class Cliente {
+/// Um navegador (ou o DeskOS para PC) conectado. Usado pela linha principal e pela fila da rede.
+final class Cliente: @unchecked Sendable {
     let conexao: NWConnection
-    var ok = false
-    var jpeg = false
-    var precisaChave = true
+    private let trava = NSLock()
+    private var _ok = false, _jpeg = false, _duplo = false, _nitido = false
+    private var _pendentes = 0
+    private var ultimoMv: [String: Any]?
+    private var rodaX = 0.0, rodaY = 0.0, temRoda = false, avisado = false
+    /// Só a linha principal mexe.
     var tentativas = 0
-    var pendentes = 0
+    /// Só o carteiro mexe, com a trava dele.
+    var precisa = [true, true]
 
     init(conexao: NWConnection) { self.conexao = conexao }
+
+    var ok: Bool { get { trava.withLock { _ok } } set { trava.withLock { _ok = newValue } } }
+    var jpeg: Bool { get { trava.withLock { _jpeg } } set { trava.withLock { _jpeg = newValue } } }
+    /// Sabe receber os dois vídeos.
+    var duplo: Bool { get { trava.withLock { _duplo } } set { trava.withLock { _duplo = newValue } } }
+    /// Prefere 1080p sempre, mesmo com menos quadros.
+    var nitido: Bool { get { trava.withLock { _nitido } } set { trava.withLock { _nitido = newValue } } }
+    var pendentes: Int { trava.withLock { _pendentes } }
+
+    /// Guarda o movimento ou a rolagem. Devolve true se é preciso avisar a linha principal.
+    func junta(_ m: [String: Any]) -> Bool {
+        trava.withLock {
+            if m["t"] as? String == "wh" {
+                guard let dx = m["dx"] as? Double, let dy = m["dy"] as? Double, dx.isFinite, dy.isFinite else { return false }
+                rodaX += dx; rodaY += dy; temRoda = true
+            } else {
+                ultimoMv = m
+            }
+            defer { avisado = true }
+            return !avisado
+        }
+    }
+
+    func pegaJuntos() -> [[String: Any]] {
+        trava.withLock {
+            var r: [[String: Any]] = []
+            if let m = ultimoMv { r.append(m) }
+            if temRoda { r.append(["t": "wh", "dx": rodaX, "dy": rodaY]) }
+            ultimoMv = nil
+            rodaX = 0; rodaY = 0; temRoda = false; avisado = false
+            return r
+        }
+    }
 
     func envia(texto obj: [String: Any]) {
         guard let d = try? JSONSerialization.data(withJSONObject: obj) else { return }
@@ -654,10 +783,60 @@ final class Cliente {
     private func manda(_ d: Data, _ op: NWProtocolWebSocket.Opcode) {
         let meta = NWProtocolWebSocket.Metadata(opcode: op)
         let contexto = NWConnection.ContentContext(identifier: "deskos", metadata: [meta])
-        pendentes += 1
+        trava.withLock { _pendentes += 1 }
         conexao.send(content: d, contentContext: contexto, isComplete: true, completion: .contentProcessed { [weak self] _ in
-            MainActor.assumeIsolated { self?.pendentes -= 1 }
+            guard let self else { return }
+            self.trava.withLock { self._pendentes -= 1 }
         })
+    }
+}
+
+/// Leva cada quadro pronto direto do codificador para a rede, sem passar pela linha principal.
+final class Carteiro: @unchecked Sendable {
+    private let trava = NSLock()
+    private var clientes: [Cliente] = []
+    private var configs: [Data?] = [nil, nil]
+
+    func lista(_ novos: [Cliente]) { trava.withLock { clientes = novos } }
+
+    func precisaChave(_ c: Cliente, _ fluxo: Int? = nil) {
+        trava.withLock {
+            if let fluxo { c.precisa[fluxo] = true } else { c.precisa = [true, true] }
+        }
+    }
+
+    func entrega(_ tipo: UInt8, _ tempo: Double, _ dados: Data, fluxo: Int) {
+        var engasgou = false
+        trava.lock()
+        let base = UInt8(fluxo * 10)
+        let p = Transmissao.pacote(base + tipo, tempo, dados)
+        if tipo == 1 {
+            configs[fluxo] = dados
+            for c in clientes { c.precisa[fluxo] = true } // vai junto do próximo quadro-chave
+        } else {
+            for c in clientes {
+                if tipo == 4 {
+                    if c.jpeg && c.pendentes < 3 { c.envia(pacote: p) }
+                    continue
+                }
+                if c.jpeg || (fluxo == 1 && !c.duplo) { continue }
+                if tipo == 3 {
+                    if c.precisa[fluxo] { continue }
+                    // rede lenta: larga quadros até o próximo quadro-chave em vez de acumular atraso
+                    if c.pendentes > 8 {
+                        c.precisa[fluxo] = true
+                        engasgou = true
+                        continue
+                    }
+                } else if c.precisa[fluxo] {
+                    if let config = configs[fluxo] { c.envia(pacote: Transmissao.pacote(base + 1, tempo, config)) }
+                    c.precisa[fluxo] = false
+                }
+                c.envia(pacote: p)
+            }
+        }
+        trava.unlock()
+        if engasgou { DispatchQueue.main.async { MainActor.assumeIsolated { Transmissao.shared.engasgou(fluxo) } } }
     }
 }
 
@@ -714,6 +893,10 @@ final class Codificador: @unchecked Sendable {
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: Self.taxaMaxima as CFNumber)
         // teto de compressão: texto nunca vira borrão (só o modo de baixa latência aceita; os outros ignoram)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxAllowedFrameQP, value: 32 as CFNumber)
+        // as cores vão como a tela do iPhone usa (P3) e o computador converte: aqui essa conta atrasava cada quadro
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_P3_D65)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_sRGB)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
         VTCompressionSessionPrepareToEncodeFrames(s)
         sessao = s
     }

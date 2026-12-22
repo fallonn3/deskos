@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// Usa o app como uma pessoa e fotografa cada tela em /tmp/deskos-fotos.
@@ -243,10 +244,17 @@ final class TestesTela: XCTestCase {
         sleep(4)
         let feito = roda(60) { try await Self.comandaPeloPC() }
         XCTAssertTrue(feito == true, "a conexão caiu")
+        // arrastando uma janela: entra o vídeo menor; parou: volta o de 1080p
+        let duplo = roda(40) { try await Self.arrastaComDoisVideos() } ?? [:]
+        print("TELA dois vídeos: \(duplo.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))")
+        XCTAssertGreaterThan(duplo["menor", default: 0], 3, "o vídeo menor não entrou no arrasto")
+        XCTAssertGreaterThan(duplo["menorChave", default: 0], 0, "o vídeo menor começou sem quadro-chave")
+        XCTAssertGreaterThan(duplo["cheioDepois", default: 0], 0, "não voltou para 1080p quando parou")
+        XCTAssertEqual(duplo["ultimoFluxo"], 0, "terminou no vídeo menor")
         let notas = (try? String(contentsOfFile: "/tmp/deskos-fotos/codificador.txt", encoding: .utf8)) ?? ""
         for l in notas.split(separator: "\n") where l.contains("compara") || l.contains("captura") { print("TELA", l) }
         // imagem inteira: nada de pedaço preto onde devia ter papel de parede ou janela
-        for nome in ["30-captura-novo.png", "26-pc-loja.jpg", "28-pc-app-web.jpg"] {
+        for nome in ["30-captura-srgb.png", "30-captura-direto.png", "30-captura-rapido.png", "26-pc-loja.jpg", "28-pc-app-web.jpg"] {
             let preto = Self.fracaoPreta("/tmp/deskos-fotos/" + nome)
             print("TELA preto em \(nome): \(Int(preto * 100))%")
             XCTAssertLessThan(preto, 0.05, "\(nome) tem pedaço preto")
@@ -303,6 +311,40 @@ final class TestesTela: XCTestCase {
         }
         guarda("28-pc-app-web")
         return true
+    }
+
+    nonisolated static func arrastaComDoisVideos() async throws -> [String: Int] {
+        let t = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:8081")!)
+        t.maximumMessageSize = 8 << 20
+        t.resume()
+        try await t.send(.string(#"{"t":"ola","codigo":"1234","modo":"webcodecs","duplo":true}"#))
+        let pacotes = Caixa<[Data]>()
+        pacotes.valor = []
+        let leitor = Task { while let m = try? await t.receive() { if case .data(let d) = m { pacotes.valor?.append(d) } } }
+        defer { leitor.cancel(); t.cancel(with: .goingAway, reason: nil) }
+        try await Task.sleep(for: .seconds(3))
+        try await t.send(.string(#"{"t":"dn","x":0.3,"y":0.115}"#))
+        for i in 0..<200 {
+            let x = 0.3 + 0.08 * sin(Double(i) / 12), y = 0.14 + 0.02 * cos(Double(i) / 12)
+            try await t.send(.string("{\"t\":\"mv\",\"x\":\(x),\"y\":\(y)}"))
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await t.send(.string(#"{"t":"up","x":0.3,"y":0.16}"#))
+        let noFim = pacotes.valor?.count ?? 0
+        try await Task.sleep(for: .seconds(3))
+        let todos = pacotes.valor ?? []
+        // guarda para conferir a imagem num decodificador de verdade: [u32 tamanho][pacote]...
+        var arquivo = Data()
+        for p in todos {
+            var n = UInt32(p.count).bigEndian
+            withUnsafeBytes(of: &n) { arquivo.append(contentsOf: $0) }
+            arquivo.append(p)
+        }
+        try? arquivo.write(to: URL(fileURLWithPath: "/tmp/deskos-fotos/dois-videos.bin"))
+        let tipos = todos.compactMap(\.first)
+        return ["cheio": tipos.filter { $0 == 2 || $0 == 3 }.count, "menor": tipos.filter { $0 == 12 || $0 == 13 }.count,
+                "menorChave": tipos.filter { $0 == 12 }.count, "cheioDepois": tipos.dropFirst(noFim).filter { $0 == 2 || $0 == 3 }.count,
+                "ultimoFluxo": (tipos.last ?? 99) > 10 ? 1 : 0]
     }
 
     /// Conecta como navegador, conta os pacotes por tipo e guarda um JPEG.

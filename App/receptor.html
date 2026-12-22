@@ -80,6 +80,7 @@ const portaWS = params.get("ws") || (Number(location.port || 80) + 1);
 const noApp = params.has("ip") && !!(window.chrome && chrome.webview);
 const avisaApp = t => { if (noApp) chrome.webview.postMessage({ t }); };
 let vivo = performance.now();
+let nitido = localStorage.getItem("deskos-nitido") === "1"; // F3: 1080p sempre, mesmo com menos quadros
 const urlWS = `ws://${params.get("ip") || location.hostname}:${portaWS}`;
 
 // Qual caminho de vídeo este navegador aguenta
@@ -132,7 +133,7 @@ function envia(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
 function entra() {
   if (!ws || ws.readyState !== 1) return;
   mostraEstado("Entrando…");
-  envia({ t: "ola", codigo, modo: modo === "jpeg" ? "jpeg" : "h264", medir: noApp });
+  envia({ t: "ola", codigo, modo: modo === "jpeg" ? "jpeg" : "h264", medir: noApp, duplo: modo === "webcodecs", nitido });
 }
 function texto(m) {
   if (m.t === "info") { largura = m.w; altura = m.h; }
@@ -142,7 +143,7 @@ function texto(m) {
     tela.style.display = "block"; info.style.display = "block"; esconde(aviso);
     preparaVideo(); sincroniza(); avisaApp("pareado");
     if (controle) campo.focus({ preventScroll: true });
-    if (!document.fullscreenElement) { mostraAviso(controle ? "Mouse e teclado daqui já funcionam na mesa · F11: tela cheia · F2: medidas" : "Dois cliques: tela cheia · Tecla I: medidas"); setTimeout(() => esconde(aviso), 4000); }
+    if (!document.fullscreenElement) { mostraAviso(controle ? "Mouse e teclado daqui já funcionam na mesa · F11: tela cheia · F2: medidas · F3: nitidez" : "Dois cliques: tela cheia · Tecla I: medidas"); setTimeout(() => esconde(aviso), 4000); }
   } else if (m.t === "erro") {
     sessionStorage.removeItem("deskos-codigo"); codigo = "";
     if (pareado) { // a mesa foi para outra tela: volta ao pedido de código
@@ -288,7 +289,8 @@ function binario(buf) {
   const dados = new Uint8Array(buf, 9);
   ultimaMensagem = performance.now();
   recebidos++; bytesSeg += buf.byteLength;
-  if (tipo === 1) video.config(dados);
+  if (tipo > 10) { if (video.menor) video.menor(tipo - 10, dados, tempo); }
+  else if (tipo === 1) video.config(dados);
   else if (tipo === 2 || tipo === 3) video.quadro(dados, tipo === 2, tempo);
   else if (tipo === 4) video.jpeg(dados, tempo);
 }
@@ -309,36 +311,45 @@ function marcaQuadro(tempo) {
   }
 }
 
+// Dois vídeos: 0 = 1080p, 1 = menor, só enquanto a imagem se mexe. Cada um tem o próprio decodificador,
+// então ir de um para o outro não interrompe nada.
 class ViaWebCodecs {
   constructor() {
     this.canvas = document.createElement("canvas"); tela.appendChild(this.canvas);
-    this.ctx = this.canvas.getContext("2d"); this.dec = null; this.esperaChave = true; this.tempos = new Map();
+    this.canvas.width = largura; this.canvas.height = altura;
+    this.ctx = this.canvas.getContext("2d", { alpha: false }); this.ctx.imageSmoothingQuality = "high";
+    this.vias = [0, 1].map(() => ({ dec: null, esperaChave: true })); this.tempos = new Map(); this.ultimo = 0;
   }
-  config(avcc) {
+  config(avcc, n = 0) {
+    const via = this.vias[n];
     const codec = "avc1." + [...avcc.slice(1, 4)].map(b => b.toString(16).padStart(2, "0")).join("");
-    if (this.dec) this.dec.close();
-    this.dec = new VideoDecoder({
+    if (via.dec && via.dec.state !== "closed") via.dec.close();
+    via.dec = new VideoDecoder({
       output: f => {
-        if (this.canvas.width !== f.displayWidth) { this.canvas.width = f.displayWidth; this.canvas.height = f.displayHeight; }
-        this.ctx.drawImage(f, 0, 0); marcaQuadro(this.tempos.get(f.timestamp)); this.tempos.delete(f.timestamp); f.close();
+        const tempo = this.tempos.get(f.timestamp); this.tempos.delete(f.timestamp);
+        // um quadro que saiu atrasado do outro decodificador não pode cobrir um mais novo
+        if (!(tempo < this.ultimo)) { this.ultimo = tempo || this.ultimo; this.ctx.drawImage(f, 0, 0, this.canvas.width, this.canvas.height); marcaQuadro(tempo); }
+        f.close();
       },
-      error: e => { console.warn(e); this.esperaChave = true; envia({ t: "chave" }); },
+      error: e => { console.warn(e); via.esperaChave = true; envia({ t: "chave", s: n }); },
     });
-    this.dec.configure({ codec, description: avcc.slice(), optimizeForLatency: true, hardwareAcceleration: "prefer-hardware" });
-    this.esperaChave = true;
+    via.dec.configure({ codec, description: avcc.slice(), optimizeForLatency: true, hardwareAcceleration: "prefer-hardware" });
+    via.esperaChave = true;
   }
-  quadro(d, chave, tempo) {
-    if (!this.dec || this.dec.state !== "configured") return;
-    if (this.esperaChave && !chave) return;
-    this.esperaChave = false;
+  quadro(d, chave, tempo, n = 0) {
+    const via = this.vias[n];
+    if (!via.dec || via.dec.state !== "configured") return;
+    if (via.esperaChave && !chave) return;
+    via.esperaChave = false;
+    // atrasou: recomeça num quadro inteiro (pular quadros soltos quebraria a imagem em blocos)
+    if (via.dec.decodeQueueSize > 12 && !chave) { via.esperaChave = true; envia({ t: "chave", s: n }); return; }
     const ts = Math.round(tempo * 1000);
     this.tempos.set(ts, tempo);
-    // atrasou: recomeça num quadro inteiro (pular quadros soltos quebraria a imagem em blocos)
-    if (this.dec.decodeQueueSize > 12 && !chave) { this.esperaChave = true; envia({ t: "chave" }); return; }
-    this.dec.decode(new EncodedVideoChunk({ type: chave ? "key" : "delta", timestamp: ts, data: d }));
+    via.dec.decode(new EncodedVideoChunk({ type: chave ? "key" : "delta", timestamp: ts, data: d }));
   }
+  menor(tipo, d, tempo) { if (tipo === 1) this.config(d, 1); else this.quadro(d, tipo === 2, tempo, 1); }
   jpeg() {}
-  fecha() { if (this.dec) try { this.dec.close(); } catch (e) {} }
+  fecha() { for (const v of this.vias) if (v.dec) try { v.dec.close(); } catch (e) {} }
 }
 
 const PASSO = 500; // 1/60 s na escala do MP4
@@ -489,7 +500,7 @@ setInterval(() => {
   const agora = performance.now(), s = (agora - ultimoSeg) / 1000;
   fps = Math.round(quadros / s); kbps = Math.round(bytesSeg * 8 / 1000 / s);
   // o app do PC guarda as medidas num arquivo: dá para saber onde travou sem adivinhar
-  if (noApp && pareado && fps > 1) chrome.webview.postMessage({ t: "medidas", linha: `visto=${fps}fps buraco=${Math.round(maiorBuraco)}ms atraso=${Math.round(atraso || 0)}ms rede=${(kbps / 1000).toFixed(1)}Mb iphone=${medidas ? `${medidas.fps}fps captura=${medidas.cap}ms taxa=${(medidas.taxa / 1e6).toFixed(1)}Mb ${medidas.teste || ""}` : "-"}` });
+  if (noApp && pareado && fps > 1) chrome.webview.postMessage({ t: "medidas", linha: `visto=${fps}fps buraco=${Math.round(maiorBuraco)}ms atraso=${Math.round(atraso || 0)}ms rede=${(kbps / 1000).toFixed(1)}Mb iphone=${medidas ? `${medidas.fps}fps captura=${medidas.cap}ms taxa=${(medidas.taxa / 1e6).toFixed(1)}Mb ${medidas.rapido ? "menor" : "1080p"} ${medidas.teste || ""}` : "-"}` });
   maiorBuraco = 0;
   quadros = 0; bytesSeg = 0; ultimoSeg = agora;
   const nomes = { webcodecs: "H.264", mse: "H.264", jpeg: "JPEG" };
@@ -515,6 +526,11 @@ if (noApp) {
   $("#trocar").onclick = () => location.replace("/?trocar");
   document.addEventListener("keydown", e => { if (e.key === "F11") { e.preventDefault(); avisaApp("cheia"); } });
 }
+document.addEventListener("keydown", e => {
+  if (!pareado || e.key !== "F3" || modo !== "webcodecs") return;
+  e.preventDefault(); nitido = !nitido; localStorage.setItem("deskos-nitido", nitido ? "1" : "0"); envia({ t: "nitido", v: nitido });
+  mostraAviso(nitido ? "Nitidez máxima sempre (menos quadros em movimento)" : "Fluidez em movimento, nitidez máxima parado"); setTimeout(() => esconde(aviso), 2500);
+});
 // Para testes: expõe o estado
 window.__deskos = () => ({ modo, pareado, fps, atraso, recebidos, temOffset });
 conecta();
