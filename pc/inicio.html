@@ -44,7 +44,7 @@
   <form id="mao"><input type="text" id="ip" placeholder="Ou digite o endereço: 192.168.1.105" spellcheck="false" aria-label="Endereço do iPhone"><button>Conectar</button></form>
   <p id="erro" role="alert"></p>
   <div class="linha"><label for="monitor">Abrir em</label><select id="monitor"></select></div>
-  <div class="linha"><input type="checkbox" id="cheia"><label for="cheia">Tela cheia ao conectar (F11 entra e sai)</label></div>
+  <div class="linha"><input type="checkbox" id="cheia"><label for="cheia">Tela cheia ao conectar (Alt + Enter entra e sai)</label></div>
 </main>
 <script>
 "use strict";
@@ -81,7 +81,7 @@ $("#mao").onsubmit = e => {
 };
 $("#cheia").onchange = e => manda({ t: "ajusta", cheia: e.target.checked });
 $("#monitor").onchange = e => manda({ t: "ajusta", monitor: e.target.value });
-addEventListener("keydown", e => { if (e.key === "F11") { e.preventDefault(); manda({ t: "cheia" }); } });
+addEventListener("keydown", e => { if (e.key === "F11" || e.altKey && e.key === "Enter") { e.preventDefault(); manda({ t: "cheia" }); } });
 manda({ t: "pronto" });
 </script>
 </body>

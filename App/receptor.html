@@ -42,6 +42,16 @@
   #info.escondido { display: none !important; }
   #aviso { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); padding: 10px 16px; border-radius: 14px; display: none; z-index: 3;
     background: rgba(20,20,28,.7); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid rgba(255,255,255,.2); font-size: 14px; }
+  /* controles daqui: encoste o mouse na alça da borda esquerda */
+  #barra { position: fixed; left: 0; top: 50%; transform: translateY(-50%); z-index: 4; display: none; align-items: center; padding: 10px 14px 10px 0; }
+  #barra .alca { width: 5px; height: 72px; margin-left: 3px; border-radius: 3px; background: rgba(255,255,255,.55); box-shadow: 0 0 0 1px rgba(0,0,0,.25); }
+  #barra .botoes { display: none; flex-direction: column; gap: 6px; margin-left: 9px; padding: 8px; border-radius: 16px;
+    background: rgba(20,20,28,.82); backdrop-filter: blur(14px); border: 1px solid rgba(255,255,255,.2); box-shadow: 0 12px 40px rgba(0,0,0,.35); }
+  #barra.aberta .botoes { display: flex; }
+  #barra button { display: flex; justify-content: space-between; gap: 22px; min-width: 250px; padding: 10px 12px; border: 0; border-radius: 10px; cursor: pointer;
+    font: 600 14px/1.3 inherit; font-family: inherit; color: #fff; background: rgba(255,255,255,.08); text-align: left; }
+  #barra button:hover { background: rgba(86,132,255,.6); }
+  #barra small { font-size: 12px; font-weight: 500; color: rgba(255,255,255,.65); }
 </style>
 </head>
 <body>
@@ -65,6 +75,11 @@
 <div id="cursor"></div>
 <div id="info" title="Clique para esconder"></div>
 <div id="aviso"></div>
+<div id="barra"><div class="alca"></div><div class="botoes">
+  <button id="bCheia"><span>Tela cheia</span><small>Alt + Enter</small></button>
+  <button id="bNitido"><span></span><small>Alt + N</small></button>
+  <button id="bInfo"><span>Mostrar medidas</span><small>Alt + M</small></button>
+</div></div>
 <script>
 "use strict";
 // Protocolo (iPhone → navegador), binário: [u8 tipo][f64 tempo em ms no relógio do iPhone][dados]
@@ -80,7 +95,7 @@ const portaWS = params.get("ws") || (Number(location.port || 80) + 1);
 const noApp = params.has("ip") && !!(window.chrome && chrome.webview);
 const avisaApp = t => { if (noApp) chrome.webview.postMessage({ t }); };
 let vivo = performance.now();
-let nitido = localStorage.getItem("deskos-nitido") === "1"; // F3: 1080p sempre, mesmo com menos quadros
+let nitido = localStorage.getItem("deskos-nitido") === "1"; // 1080p sempre, mesmo com menos quadros
 const urlWS = `ws://${params.get("ip") || location.hostname}:${portaWS}`;
 
 // Qual caminho de vídeo este navegador aguenta
@@ -143,11 +158,12 @@ function texto(m) {
     tela.style.display = "block"; info.style.display = "block"; esconde(aviso);
     preparaVideo(); sincroniza(); avisaApp("pareado");
     if (controle) campo.focus({ preventScroll: true });
-    if (!document.fullscreenElement) { mostraAviso(controle ? "Mouse e teclado daqui já funcionam na mesa · F11: tela cheia · F2: medidas · F3: nitidez" : "Dois cliques: tela cheia · Tecla I: medidas"); setTimeout(() => esconde(aviso), 4000); }
+    if (!document.fullscreenElement) { mostraAviso(controle ? "Mouse e teclado daqui já funcionam na mesa · Tela cheia e ajustes: encoste o mouse no meio da borda esquerda" : "Dois cliques: tela cheia · Tecla I: medidas"); setTimeout(() => esconde(aviso), 6000); }
+    $("#barra").style.display = controle ? "flex" : "none";
   } else if (m.t === "erro") {
     sessionStorage.removeItem("deskos-codigo"); codigo = "";
     if (pareado) { // a mesa foi para outra tela: volta ao pedido de código
-      pareado = false; avisaApp("caiu"); cursor.style.display = info.style.display = tela.style.display = "none";
+      pareado = false; avisaApp("caiu"); cursor.style.display = info.style.display = tela.style.display = $("#barra").style.display = "none";
       $("#entrada").style.display = "grid"; $("#fundo").style.display = "block";
     }
     mostraEstado(m.m || "Código errado", true); limpaCaixas();
@@ -510,11 +526,34 @@ setInterval(() => {
 function alternaInfo() { info.classList.toggle("escondido"); localStorage.setItem("deskos-info", info.classList.contains("escondido") ? "0" : "1"); }
 if (localStorage.getItem("deskos-info") !== "1") info.classList.add("escondido");
 info.addEventListener("click", alternaInfo);
-document.addEventListener("keydown", e => { if (pareado && (controle ? e.key === "F2" : e.key.toLowerCase() === "i")) alternaInfo(); });
-tela.addEventListener("dblclick", () => {
-  if (controle) return; // dois cliques pertencem à mesa
+function telaCheia() {
+  if (noApp) return avisaApp("cheia");
   const el = document.documentElement;
   if (document.fullscreenElement) document.exitFullscreen(); else (el.requestFullscreen || el.webkitRequestFullscreen || (() => {})).call(el);
+}
+function textoNitido() { $("#bNitido span").textContent = nitido ? "Nitidez: sempre máxima" : "Nitidez: automática"; }
+function alternaNitido() {
+  if (modo !== "webcodecs") return;
+  nitido = !nitido; localStorage.setItem("deskos-nitido", nitido ? "1" : "0"); envia({ t: "nitido", v: nitido }); textoNitido();
+  mostraAviso(nitido ? "Nitidez máxima sempre (menos quadros em movimento)" : "Fluidez em movimento, nitidez máxima parado"); setTimeout(() => esconde(aviso), 2500);
+}
+// muitos teclados não têm as teclas F: tudo também funciona com Alt e pelos botões da borda
+document.addEventListener("keydown", e => {
+  const alt = e.altKey && !e.ctrlKey && !e.metaKey, k = e.key.toLowerCase();
+  if (noApp ? k === "f11" || alt && k === "enter" : pareado && alt && k === "enter") { e.preventDefault(); if (!e.repeat) telaCheia(); return; }
+  if (!pareado || e.repeat) return;
+  if (controle ? k === "f2" || alt && k === "m" : k === "i") { e.preventDefault(); alternaInfo(); }
+  else if (k === "f3" || alt && k === "n") { e.preventDefault(); alternaNitido(); }
+});
+const barra = $("#barra");
+textoNitido(); $("#bNitido").style.display = modo === "webcodecs" ? "" : "none";
+barra.addEventListener("pointerenter", () => { if (!botao) { barra.classList.add("aberta"); cursor.style.display = "none"; } });
+barra.addEventListener("pointerleave", () => barra.classList.remove("aberta"));
+barra.addEventListener("pointerdown", e => e.preventDefault()); // o teclado continua na mesa
+$("#bCheia").onclick = telaCheia; $("#bNitido").onclick = alternaNitido; $("#bInfo").onclick = alternaInfo;
+tela.addEventListener("dblclick", () => {
+  if (controle) return; // dois cliques pertencem à mesa
+  telaCheia();
 });
 if (noApp) {
   // sem resposta há 9 s (inclusive com a conexão presa no meio): volta para a busca
@@ -524,13 +563,7 @@ if (noApp) {
   }, 500);
   $("#trocar").hidden = false;
   $("#trocar").onclick = () => location.replace("/?trocar");
-  document.addEventListener("keydown", e => { if (e.key === "F11") { e.preventDefault(); avisaApp("cheia"); } });
 }
-document.addEventListener("keydown", e => {
-  if (!pareado || e.key !== "F3" || modo !== "webcodecs") return;
-  e.preventDefault(); nitido = !nitido; localStorage.setItem("deskos-nitido", nitido ? "1" : "0"); envia({ t: "nitido", v: nitido });
-  mostraAviso(nitido ? "Nitidez máxima sempre (menos quadros em movimento)" : "Fluidez em movimento, nitidez máxima parado"); setTimeout(() => esconde(aviso), 2500);
-});
 // Para testes: expõe o estado
 window.__deskos = () => ({ modo, pareado, fps, atraso, recebidos, temOffset });
 conecta();
