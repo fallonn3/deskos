@@ -43,6 +43,7 @@ final class Transmissao {
     @ObservationIgnored private var ws: NWListener?
     @ObservationIgnored private var clientes: [ObjectIdentifier: Cliente] = [:]
     @ObservationIgnored private var janela: UIWindow?
+    /// A mesa inteira, com 1440×810 pontos, encolhida para caber na moldura.
     @ObservationIgnored private weak var conteudo: UIView?
     /// O pedaço da janela que é fotografado, com 1920/3 × 1080/3 pontos.
     @ObservationIgnored private weak var moldura: UIView?
@@ -358,17 +359,18 @@ final class Transmissao {
         base.addChild(raiz)
         let m = UIView()
         m.backgroundColor = .black
-        m.clipsToBounds = true
-        m.addSubview(raiz.view)
+        // O SwiftUI só desenha o que cabe na vista de fora, sem contar a redução: numa moldura de 640×360 o papel
+        // de parede e as listas saíam cortados. O palco tem o tamanho inteiro da mesa e é ele que encolhe.
+        let palco = UIView(frame: CGRect(origin: .zero, size: Self.pontos))
+        palco.addSubview(raiz.view)
+        m.addSubview(palco)
         base.view.addSubview(m)
         moldura = m
         raiz.view.autoresizingMask = []
-        raiz.view.bounds = CGRect(origin: .zero, size: Self.pontos)
+        raiz.view.frame = CGRect(origin: .zero, size: Self.pontos)
         raiz.didMove(toParent: base)
         j.rootViewController = base
-        conteudo = raiz.view
-        // A janela continua grande: o SwiftUI só desenha o que cabe no tamanho dela, sem contar a redução.
-        // Numa janela de 640×360 o papel de parede e as listas saíam cortados.
+        conteudo = palco
         j.frame = CGRect(x: 0, y: 0, width: Self.largura, height: Self.altura)
         rapido = false
         dimensiona()
@@ -472,6 +474,21 @@ final class Transmissao {
                     try? await Task.sleep(for: .milliseconds(6))
                 }
                 medidos[caso.nome] = tempos.sorted().dropFirst(tempos.count / 2).first ?? 0
+            }
+            if ProcessInfo.processInfo.environment["DESK_TESTE"] != nil, let moldura = self.moldura, let conteudo = self.conteudo {
+                self.rapido = false
+                moldura.frame = CGRect(origin: .zero, size: Self.pontos)
+                conteudo.transform = .identity
+                conteudo.center = CGPoint(x: Self.pontos.width / 2, y: Self.pontos.height / 2)
+                try? await Task.sleep(for: .milliseconds(80))
+                if let pb = self.novoBuffer() {
+                    CVPixelBufferLockBaseAddress(pb, [])
+                    let t = CACurrentMediaTime()
+                    let ctx = self.desenha(em: pb, cor: Self.corTela, direto: false)
+                    Codificador.anota("comparação plano B: \(Int((CACurrentMediaTime() - t) * 1000))ms")
+                    if let ctx { Self.guardaFotoTeste(ctx, "30-captura-planoB") }
+                    CVPixelBufferUnlockBaseAddress(pb, [])
+                }
             }
             guard self.janela === janela else { self.comparando = false; return }
             self.direto = (medidos["direto"] ?? 999) < (medidos["p3"] ?? 0)
@@ -600,9 +617,10 @@ final class Transmissao {
             if !rapido { retoques = 3 }
         } else if mudou {
             movimentoAte = max(movimentoAte, agora + 0.25)
-            mudancasSeguidas = agora - ultimaMudanca < 0.15 ? mudancasSeguidas + 1 : 1
+            let intervalo = max(0.15, gasto * 2.5)
+            mudancasSeguidas = agora - ultimaMudanca < intervalo ? mudancasSeguidas + 1 : 1
             ultimaMudanca = agora
-            if rapido || mudancasSeguidas >= 3 { emMovimentoAte = agora + 0.18 }
+            if rapido || mudancasSeguidas >= 3 { emMovimentoAte = agora + max(0.18, gasto * 2.5) }
             retoques = 3
         } else if repete {
             repete = false
