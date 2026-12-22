@@ -260,7 +260,7 @@ private struct CartaoMonitor: View {
         .alert("Como ligar um monitor", isPresented: $ajuda) {
             Button("Entendi", role: .cancel) {}
         } message: {
-            Text("\(Aparelho.textoCabo)\n\nAirPlay: abra a Central de Controle, toque em Espelhar Tela (os dois retângulos) e escolha a Apple TV ou a TV com AirPlay. O botão de AirPlay do som só leva o áudio. A mesa abre sozinha na TV e o iPhone vira o trackpad.\n\nSem fio (navegador): toque em Sem fio e abra o endereço que aparece no navegador de um computador ou TV da mesma rede Wi‑Fi. É mais lento que o cabo e o AirPlay, mas funciona em qualquer iPhone.")
+            Text("\(Aparelho.textoCabo)\n\nAirPlay: abra a Central de Controle, toque em Espelhar Tela (os dois retângulos) e escolha a Apple TV ou a TV com AirPlay. O botão de AirPlay do som só leva o áudio. A mesa abre sozinha na TV e o iPhone vira o trackpad.\n\nSem fio: toque em Sem fio e abra o DeskOS para PC no Windows, que acha o iPhone sozinho. Sem o app, abra o endereço que aparece no navegador de um computador ou TV da mesma rede Wi‑Fi. O mouse e o teclado do computador funcionam na mesa.")
         }
     }
 }
@@ -334,7 +334,7 @@ private struct PainelSemFio: View {
                 }
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Esperando o navegador entrar…")
+                    Text("Esperando o computador entrar…")
                         .font(.system(size: 14))
                         .foregroundStyle(.secondary)
                 }

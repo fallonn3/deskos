@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>DeskOS</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; color: #f2f3f7; user-select: none; font: 15px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+  body { display: grid; place-items: center; background: radial-gradient(60% 60% at 22% 25%, #2f5fe0, transparent 70%), radial-gradient(45% 50% at 85% 15%, #1590c9, transparent 70%), radial-gradient(45% 45% at 65% 100%, #00a9a0, transparent 70%), linear-gradient(#0a0f2c, #142058); }
+  main { width: min(470px, 92vw); max-height: 96vh; overflow: auto; padding: 32px 30px 26px; border-radius: 26px; background: rgba(12,17,44,.62); border: 1px solid rgba(255,255,255,.18); box-shadow: 0 30px 80px rgba(0,0,0,.4); }
+  .topo { display: flex; align-items: center; gap: 16px; }
+  .marca { flex: none; width: 54px; height: 54px; border-radius: 13px; background: linear-gradient(#5684ff, #3a4fe0); display: grid; place-items: center; }
+  .marca i { width: 34px; height: 23px; border-radius: 4px; border: 3px solid #fff; background: #28388c; }
+  h1 { font-size: 23px; line-height: 1.2; }
+  #estado { color: rgba(255,255,255,.78); }
+  .barra { height: 3px; border-radius: 3px; margin: 20px 0 18px; background: rgba(255,255,255,.14); overflow: hidden; }
+  .barra::after { content: ""; display: block; width: 32%; height: 100%; border-radius: 3px; background: #7da2ff; animation: vai 1.3s ease-in-out infinite alternate; }
+  .parada::after { visibility: hidden; }
+  @keyframes vai { from { transform: translateX(-20%); } to { transform: translateX(235%); } }
+  ol { padding-left: 20px; color: rgba(255,255,255,.86); } li { margin: 5px 0; }
+  button, input[type=text], select { font: inherit; color: inherit; border-radius: 11px; border: 1px solid rgba(255,255,255,.2); background: rgba(255,255,255,.09); height: 42px; padding: 0 14px; outline: none; }
+  button { cursor: pointer; font-weight: 600; } button:hover { background: rgba(255,255,255,.17); }
+  button.forte { background: #3e6fff; border-color: transparent; } button.forte:hover { background: #5480ff; }
+  :focus-visible { box-shadow: 0 0 0 3px rgba(125,162,255,.45); }
+  #achados button { display: block; width: 100%; margin-bottom: 8px; }
+  form { display: flex; gap: 8px; margin-top: 18px; } form input { flex: 1; min-width: 0; user-select: text; }
+  .linha { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+  .linha select { flex: 1; min-width: 0; } option { background: #1a2350; }
+  label { cursor: pointer; } input[type=checkbox] { width: 18px; height: 18px; accent-color: #3e6fff; }
+  #erro { color: #ffb0a8; min-height: 21px; margin-top: 6px; font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="topo"><div class="marca"><i></i></div><div><h1>DeskOS</h1><p id="estado">Procurando o iPhone na rede…</p></div></div>
+  <div class="barra" id="barra"></div>
+  <div id="achados"></div>
+  <ol id="passos">
+    <li>Abra o DeskOS no iPhone.</li>
+    <li>Ligue a transmissão sem fio no Início.</li>
+    <li>Deixe o iPhone e este PC no mesmo Wi‑Fi.</li>
+  </ol>
+  <form id="mao"><input type="text" id="ip" placeholder="Ou digite o endereço: 192.168.1.105" spellcheck="false" aria-label="Endereço do iPhone"><button>Conectar</button></form>
+  <p id="erro" role="alert"></p>
+  <div class="linha"><label for="monitor">Abrir em</label><select id="monitor"></select></div>
+  <div class="linha"><input type="checkbox" id="cheia"><label for="cheia">Tela cheia ao conectar (F11 entra e sai)</label></div>
+</main>
+<script>
+"use strict";
+const $ = s => document.querySelector(s), host = chrome.webview, manda = o => host.postMessage(o);
+// quem pediu para trocar de iPhone não quer ser levado de volta sozinho
+let sozinho = !location.search.includes("trocar"), indo = false;
+function abre(ip) {
+  if (indo) return;
+  indo = true; $("#estado").textContent = "Conectando a " + ip + "…"; manda({ t: "abre", ip });
+}
+host.addEventListener("message", ({ data: m }) => {
+  if (m.t === "ajustes") {
+    $("#cheia").checked = m.cheia;
+    $("#monitor").replaceChildren(new Option("Monitor onde esta janela está", ""), ...m.monitores.map(x => new Option(`${x.nome} · ${x.tamanho}${x.principal ? " · principal" : ""}`, x.id)));
+    $("#monitor").value = m.monitor;
+    if ($("#monitor").selectedIndex < 0) $("#monitor").value = "";
+    if (m.ip) $("#ip").value = m.ip;
+    manda({ t: "procura" });
+  } else if (m.t === "achados") {
+    if (indo) return;
+    if (m.lista.length === 1 && sozinho) return abre(m.lista[0]);
+    $("#estado").textContent = m.lista.length ? "iPhone encontrado" : "Ainda não achei o iPhone. Continuo procurando…";
+    $("#passos").hidden = m.lista.length > 0; $("#barra").classList.toggle("parada", m.lista.length > 0);
+    $("#achados").replaceChildren(...m.lista.map(ip => { const b = document.createElement("button"); b.className = "forte"; b.textContent = "Conectar ao iPhone em " + ip; b.onclick = () => abre(ip); return b; }));
+    setTimeout(() => !indo && manda({ t: "procura" }), 3000);
+  }
+});
+$("#mao").onsubmit = e => {
+  e.preventDefault();
+  const ip = $("#ip").value.trim().replace(/^https?:\/\//, "").replace(/[:/].*$/, "");
+  const bom = /^\d{1,3}(\.\d{1,3}){3}$/.test(ip) && ip.split(".").every(n => +n < 256);
+  $("#erro").textContent = bom ? "" : "Endereço inválido. Ele aparece no iPhone, no formato 192.168.1.105.";
+  if (bom) abre(ip);
+};
+$("#cheia").onchange = e => manda({ t: "ajusta", cheia: e.target.checked });
+$("#monitor").onchange = e => manda({ t: "ajusta", monitor: e.target.value });
+addEventListener("keydown", e => { if (e.key === "F11") { e.preventDefault(); manda({ t: "cheia" }); } });
+manda({ t: "pronto" });
+</script>
+</body>
+</html>

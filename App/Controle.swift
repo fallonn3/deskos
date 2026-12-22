@@ -47,7 +47,6 @@ struct Controle: View {
                     .transition(.opacity)
                 }
             }
-            .accessibilityIdentifier("trackpad")
 
             HStack(spacing: 10) {
                 BotaoClique(direito: false)
