@@ -9,6 +9,7 @@
     <AssemblyName>DeskOS-PC</AssemblyName>
     <RootNamespace>DeskOS</RootNamespace>
     <Version>1.0.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>DeskOS para PC</Product>
     <AssemblyTitle>DeskOS para PC</AssemblyTitle>
     <Company>DeskOS</Company>
@@ -28,6 +29,7 @@
     <!-- a mesma página que o iPhone serve ao navegador -->
     <EmbeddedResource Include="..\App\receptor.html" LogicalName="receptor.html" />
     <EmbeddedResource Include="deskos.ico" LogicalName="deskos.ico" />
+    <EmbeddedResource Include="marca.png" LogicalName="marca.png" />
   </ItemGroup>
   <!-- As DLLs do WebView2 vão dentro do .exe -->
   <Target Name="EmbuteWebView2" AfterTargets="ResolveReferences" BeforeTargets="AssignTargetPaths;CreateManifestResourceNames;CoreCompile">

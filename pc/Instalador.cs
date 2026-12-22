@@ -107,7 +107,7 @@ namespace DeskOS
             ForeColor = Color.White;
             Font = new Font("Segoe UI", 10);
 
-            var imagem = new PictureBox { Image = Programa.Icone(256).ToBitmap(), SizeMode = PictureBoxSizeMode.Zoom, Bounds = new Rectangle(166, 28, 88, 88) };
+            var imagem = new PictureBox { Image = Image.FromStream(new MemoryStream(Programa.Recurso("marca.png"))), SizeMode = PictureBoxSizeMode.Zoom, Bounds = new Rectangle(166, 28, 88, 88) };
             var titulo = new Label { Text = "DeskOS para PC", Font = new Font("Segoe UI Semibold", 17), TextAlign = ContentAlignment.MiddleCenter, Bounds = new Rectangle(20, 126, 380, 38) };
             var texto = new Label { Text = "A mesa do iPhone neste computador, por Wi‑Fi,\ncom o mouse e o teclado daqui.", TextAlign = ContentAlignment.TopCenter, ForeColor = Color.FromArgb(190, 198, 225), Bounds = new Rectangle(20, 168, 380, 46) };
             var instala = Botao("Instalar", DialogResult.Yes, Color.FromArgb(62, 111, 255), new Rectangle(60, 226, 300, 42));
